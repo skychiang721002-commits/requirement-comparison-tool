@@ -1,0 +1,8 @@
+A_CustomerObjectID,Specification Analysis,A_ObjectType
+,00001_Synthetic_Display_Module_Spec,Heading
+NEW-DISP-001(0),"The display panel provides 2560x1440 resolution in landscape mode with a 16:9 ratio and accepts either glossy or matte glass cover lens without changing mounting outline.",Requirement
+NEW-DISP-002(0),"The unit shall allow optional privacy shutter film (LCF) integration without altering PCBA layout or backlight connector.",Requirement
+NEW-TOUCH-001(0),"Capacitive touch test with thin gloves: verify detection using a 10 mm conductive gauge and no false trigger below 8 mm across the full active area.",Requirement
+NEW-SEC-001(0),"The microcontroller must comply with future cybersecurity evolutions including hardware encryption and adequate memory headroom.",Requirement
+NEW-REL-001(0),"Electronic reliability prediction of the PCBA must follow the mission temperature profile defined under standard UTE-80-811.",Requirement
+NEW-PWR-001(0),"After a power interruption reset, the screen stays black with backlight off and restores saved EEPROM settings within 2 seconds.",Requirement
