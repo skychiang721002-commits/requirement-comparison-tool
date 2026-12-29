@@ -24,6 +24,7 @@ def get_embedding_provider(settings: Settings | None = None) -> EmbeddingProvide
             model_name=cfg.embedding_model,
             query_instruction=cfg.embedding_query_instruction,
             device=cfg.embedding_device,
+            local_files_only=cfg.embedding_local_files_only,
         )
     else:
         raise ValueError(

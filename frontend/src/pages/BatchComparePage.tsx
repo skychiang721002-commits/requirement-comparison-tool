@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { api } from '../api/client'
+import { FileDropzone } from '../components/FileDropzone'
 import { MatchCard } from '../components/MatchCard'
 import type {
   BatchCompareResponse,
@@ -11,6 +12,8 @@ interface BatchComparePageProps {
   filters: FilterOptionsResponse
   defaultSemanticWeight: number
 }
+
+type ConfidenceFilter = 'all' | 'high' | 'review'
 
 export function BatchComparePage({ filters, defaultSemanticWeight }: BatchComparePageProps) {
   const [file, setFile] = useState<File | null>(null)
@@ -29,7 +32,9 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
   const [exporting, setExporting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<BatchCompareResponse | null>(null)
-  const [selectedRowIdx, setSelectedRowIdx] = useState<number>(0)
+  const [selectedRowNumber, setSelectedRowNumber] = useState<number | null>(null)
+  const [confidenceFilter, setConfidenceFilter] = useState<ConfidenceFilter>('all')
+  const [searchTerm, setSearchTerm] = useState('')
 
   async function inspectFile(targetFile: File, targetSheet?: string) {
     setError(null)
@@ -45,10 +50,10 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
     }
   }
 
-  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const selected = e.target.files?.[0] || null
+  function handleFileSelect(selected: File | null) {
     setFile(selected)
     setResult(null)
+    setSelectedRowNumber(null)
     if (selected) {
       void inspectFile(selected)
     } else {
@@ -79,7 +84,9 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
     try {
       const data = await api.compareBatch(buildFormData())
       setResult(data)
-      setSelectedRowIdx(0)
+      setSelectedRowNumber(data.rows[0]?.row_number ?? null)
+      setConfidenceFilter('all')
+      setSearchTerm('')
     } catch (err) {
       setError(err instanceof Error ? err.message : '批次比對失敗')
     } finally {
@@ -105,7 +112,34 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
     }
   }
 
-  const activeRow = result?.rows[selectedRowIdx] || null
+  const counts = useMemo(() => {
+    const rows = result?.rows ?? []
+    let high = 0
+    for (const r of rows) {
+      if ((r.matches[0]?.score ?? 0) >= 0.65) high += 1
+    }
+    return { all: rows.length, high, review: rows.length - high }
+  }, [result])
+
+  const filteredRows = useMemo(() => {
+    if (!result) return []
+    const needle = searchTerm.trim().toLowerCase()
+    return result.rows.filter((row) => {
+      const topScore = row.matches[0]?.score ?? 0
+      if (confidenceFilter === 'high' && topScore < 0.65) return false
+      if (confidenceFilter === 'review' && topScore >= 0.65) return false
+      if (needle) {
+        const hay = `${row.customer_object_id ?? ''} ${row.query} ${
+          row.matches[0]?.requirement.category_sa ?? ''
+        }`.toLowerCase()
+        if (!hay.includes(needle)) return false
+      }
+      return true
+    })
+  }, [result, confidenceFilter, searchTerm])
+
+  const activeRow =
+    filteredRows.find((r) => r.row_number === selectedRowNumber) ?? filteredRows[0] ?? null
 
   return (
     <section className="stack">
@@ -114,23 +148,18 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
           <h2>批次 Excel 比對</h2>
           <p>
             上傳新客戶需求 Excel / CSV（例如含 A_CustomerObjectID、Specification Analysis、A_ObjectType），
-            一鍵比對全表並匯出 `.xlsx` 報告。
+            一鍵比對全表並匯出三頁籤 `.xlsx` 報告。
           </p>
         </div>
       </div>
 
       <div className="panel stack">
-        <div className="dropzone">
-          <input
-            id="batch-file-input"
-            type="file"
-            accept=".xlsx,.xlsm,.csv"
-            onChange={handleFileChange}
-          />
-          <p style={{ marginTop: 8, fontSize: 12.5, color: 'var(--text-muted)' }}>
-            支援 `.xlsx`、`.xlsm`、`.csv`（可試用 `sample_data/incoming_customer_req_sample.csv`）
-          </p>
-        </div>
+        <FileDropzone
+          id="batch-file-input"
+          file={file}
+          hint="支援 .xlsx、.xlsm、.csv（可試用 sample_data/incoming_customer_req_sample.csv）"
+          onFileSelect={handleFileSelect}
+        />
 
         {preview && (
           <>
@@ -246,7 +275,7 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                     checked={skipHeadings}
                     onChange={(e) => setSkipHeadings(e.target.checked)}
                   />
-                  自動略過 `Heading` 列（並保留章節標題上下文）
+                  自動略過 Heading 列（並保留章節標題上下文）
                 </label>
                 <div className="row" style={{ gap: 6 }}>
                   <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Top-K</span>
@@ -323,6 +352,39 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
             </div>
           </div>
 
+          <div className="panel row-between" style={{ padding: '12px 16px' }}>
+            <div className="filter-pills">
+              <button
+                type="button"
+                className={`pill-btn ${confidenceFilter === 'all' ? 'active' : ''}`}
+                onClick={() => setConfidenceFilter('all')}
+              >
+                全部（{counts.all}）
+              </button>
+              <button
+                type="button"
+                className={`pill-btn ${confidenceFilter === 'high' ? 'active' : ''}`}
+                onClick={() => setConfidenceFilter('high')}
+              >
+                高相似 ≥65%（{counts.high}）
+              </button>
+              <button
+                type="button"
+                className={`pill-btn ${confidenceFilter === 'review' ? 'active' : ''}`}
+                onClick={() => setConfidenceFilter('review')}
+              >
+                待確認 &lt;65%（{counts.review}）
+              </button>
+            </div>
+            <input
+              className="input"
+              style={{ maxWidth: 280 }}
+              placeholder="篩選 ID、內文或分類..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+            />
+          </div>
+
           <div className="table-wrap">
             <table className="data-table">
               <thead>
@@ -330,41 +392,63 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                   <th>列</th>
                   <th>客戶需求 ID</th>
                   <th>客戶需求內文</th>
+                  <th>信心度</th>
                   <th>Top-1 分數</th>
                   <th>推薦分類</th>
                   <th>Q&amp;A</th>
                 </tr>
               </thead>
               <tbody>
-                {result.rows.map((row, idx) => {
-                  const top = row.matches[0]
-                  return (
-                    <tr
-                      key={`${row.row_number}-${idx}`}
-                      className={`clickable ${idx === selectedRowIdx ? 'selected' : ''}`}
-                      onClick={() => setSelectedRowIdx(idx)}
-                    >
-                      <td className="mono">{row.row_number}</td>
-                      <td className="mono">{row.customer_object_id || '—'}</td>
-                      <td>
-                        <div className="truncate-cell">{row.query}</div>
-                      </td>
-                      <td className="mono" style={{ fontWeight: 700 }}>
-                        {top ? `${(top.score * 100).toFixed(1)}%` : '無'}
-                      </td>
-                      <td>
-                        {top?.requirement.category_sa ? (
-                          <span className="badge badge-success">
-                            {top.requirement.category_sa}
-                          </span>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-                      <td>{top ? top.requirement.qa_items.length : 0}</td>
-                    </tr>
-                  )
-                })}
+                {filteredRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
+                      沒有符合篩選條件的列
+                    </td>
+                  </tr>
+                ) : (
+                  filteredRows.map((row) => {
+                    const top = row.matches[0]
+                    const score = top?.score ?? 0
+                    const isSelected = activeRow?.row_number === row.row_number
+                    const levelBadge =
+                      !top ? (
+                        <span className="badge">無</span>
+                      ) : score >= 0.65 ? (
+                        <span className="badge badge-success">高</span>
+                      ) : score >= 0.4 ? (
+                        <span className="badge badge-warning">中</span>
+                      ) : (
+                        <span className="badge">低</span>
+                      )
+                    return (
+                      <tr
+                        key={row.row_number}
+                        className={`clickable ${isSelected ? 'selected' : ''}`}
+                        onClick={() => setSelectedRowNumber(row.row_number)}
+                      >
+                        <td className="mono">{row.row_number}</td>
+                        <td className="mono">{row.customer_object_id || '—'}</td>
+                        <td>
+                          <div className="truncate-cell">{row.query}</div>
+                        </td>
+                        <td>{levelBadge}</td>
+                        <td className="mono" style={{ fontWeight: 700 }}>
+                          {top ? `${(score * 100).toFixed(1)}%` : '無'}
+                        </td>
+                        <td>
+                          {top?.requirement.category_sa ? (
+                            <span className="badge badge-success">
+                              {top.requirement.category_sa}
+                            </span>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td>{top ? top.requirement.qa_items.length : 0}</td>
+                      </tr>
+                    )
+                  })
+                )}
               </tbody>
             </table>
           </div>

@@ -6,8 +6,8 @@ from typing import Any
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
-from sqlalchemy import delete
-from sqlalchemy.orm import Session
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session, selectinload
 
 from app.db.models import ImportBatch, QAItem, Requirement
 from app.schemas.compare import (
@@ -16,7 +16,11 @@ from app.schemas.compare import (
     CompareFilters,
     MatchItem,
 )
-from app.schemas.imports import ImportCommitResponse, ImportPreviewResponse
+from app.schemas.imports import (
+    ImportCommitResponse,
+    ImportPreviewResponse,
+    QAImportCommitResponse,
+)
 from app.services.embedding.base import EmbeddingProvider
 from app.services.requirement_service import (
     load_candidates,
@@ -463,6 +467,171 @@ def run_batch_compare(
     )
 
 
+def generate_qa_template_xlsx() -> bytes:
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "QA"
+
+    headers = ["A_CustomerObjectID", "QA_Question", "QA_Answer", "QA_Notes"]
+    header_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
+    header_font = Font(color="FFFFFF", bold=True)
+    ws.append(headers)
+    for col_idx in range(1, len(headers) + 1):
+        cell = ws.cell(row=1, column=col_idx)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(vertical="center", wrap_text=True)
+
+    ws.append(
+        [
+            "SYN-DISP-001(A)",
+            "Does 16:9 tolerance allow slight bezel cropping?",
+            "No active pixel cropping is permitted.",
+            "Confirmed with optical team.",
+        ]
+    )
+    ws.append(
+        [
+            "SYN-DISP-003(B)",
+            "What simulated finger probe diameter is required?",
+            "Use a 10 mm conductive cylinder for glove detection.",
+            "Ref: test spec rev 2.",
+        ]
+    )
+    ws.freeze_panes = "A2"
+    for idx, width in enumerate([24, 42, 46, 30], start=1):
+        ws.column_dimensions[get_column_letter(idx)].width = width
+
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    return buffer.getvalue()
+
+
+def commit_qa_import(
+    db: Session,
+    content: bytes,
+    filename: str,
+    *,
+    sheet_name: str | None = None,
+    id_col: str | None = None,
+    question_col: str | None = None,
+    answer_col: str | None = None,
+    notes_col: str | None = None,
+    source_project: str | None = None,
+) -> QAImportCommitResponse:
+    _, selected, headers, rows = _parse_tabular(content, filename, sheet_name)
+    auto_map = detect_column_mapping(headers)
+
+    resolved_id = (
+        id_col
+        if id_col and id_col in headers
+        else (auto_map.get("customer_object_id") or auto_map.get("source_row_id"))
+    )
+    resolved_q = (
+        question_col
+        if question_col and question_col in headers
+        else auto_map.get("qa_question")
+    )
+    resolved_a = (
+        answer_col if answer_col and answer_col in headers else auto_map.get("qa_answer")
+    )
+    resolved_n = notes_col if notes_col and notes_col in headers else auto_map.get("qa_notes")
+
+    if not resolved_id or resolved_id not in headers:
+        raise ValueError(
+            "A valid ID column (e.g. 'A_CustomerObjectID' or 'ID') must be present."
+        )
+    if not resolved_q or resolved_q not in headers:
+        raise ValueError(
+            "A valid question column (e.g. 'QA_Question' or 'Question') must be present."
+        )
+
+    stmt = select(Requirement).options(selectinload(Requirement.qa_items))
+    if source_project:
+        stmt = stmt.where(Requirement.source_project == source_project)
+    reqs = list(db.scalars(stmt).all())
+
+    by_key: dict[str, Requirement] = {}
+    existing_pairs: dict[int, set[tuple[str, str]]] = {}
+    for req in reqs:
+        if req.customer_object_id:
+            by_key[req.customer_object_id.strip().lower()] = req
+        if req.source_row_id:
+            by_key.setdefault(req.source_row_id.strip().lower(), req)
+        existing_pairs[req.id] = {
+            (qa.question.strip(), qa.answer.strip()) for qa in req.qa_items
+        }
+
+    attached = 0
+    duplicates = 0
+    unmatched = 0
+    skipped = 0
+    unmatched_ids: list[str] = []
+    seen_unmatched: set[str] = set()
+
+    for row in rows:
+        raw_id = row.get(resolved_id, "").strip()
+        q_text = row.get(resolved_q, "").strip()
+        a_text = row.get(resolved_a, "").strip() if resolved_a else ""
+        n_text = row.get(resolved_n, "").strip() or None if resolved_n else None
+
+        if not raw_id or not q_text:
+            skipped += 1
+            continue
+
+        req = by_key.get(raw_id.lower())
+        if req is None:
+            unmatched += 1
+            if raw_id not in seen_unmatched and len(unmatched_ids) < 50:
+                seen_unmatched.add(raw_id)
+                unmatched_ids.append(raw_id)
+            continue
+
+        pair = (q_text, a_text)
+        if pair in existing_pairs[req.id]:
+            duplicates += 1
+            continue
+
+        db.add(
+            QAItem(
+                requirement_id=req.id,
+                question=q_text,
+                answer=a_text,
+                notes=n_text,
+            )
+        )
+        existing_pairs[req.id].add(pair)
+        attached += 1
+
+    db.commit()
+    return QAImportCommitResponse(
+        filename=filename,
+        sheet_name=selected,
+        total_rows=len(rows),
+        attached_count=attached,
+        duplicate_skipped_count=duplicates,
+        unmatched_count=unmatched,
+        skipped_count=skipped,
+        unmatched_ids=unmatched_ids,
+    )
+
+
+def _match_level(score: float | None) -> tuple[str, str]:
+    if score is None:
+        return "None", "F1F5F9"
+    if score >= 0.65:
+        return "High", "DCFCE7"
+    if score >= 0.40:
+        return "Medium", "FEF3C7"
+    return "Low", "F1F5F9"
+
+
+def _format_qa_text(qa_items: list[Any]) -> str:
+    if not qa_items:
+        return ""
+    return "\n\n".join(f"Q: {qa.question}\nA: {qa.answer}" for qa in qa_items)
+
+
 def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
     wb = Workbook()
     ws = wb.active
@@ -474,9 +643,10 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
         "Object Type",
         "Section Heading",
         "Customer Requirement",
-        "Top1 Score",
-        "Top1 Semantic",
-        "Top1 BM25",
+        "Match Level",
+        "Top1 Score (%)",
+        "Top1 Semantic (%)",
+        "Top1 BM25 (%)",
         "Matched Project",
         "Matched ID",
         "Matched Content",
@@ -490,6 +660,12 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
         "A_Target_Doc",
         "Matched Terms",
         "Reference Q&A",
+        "Top2 Score (%)",
+        "Top2 Category_SA",
+        "Top2 ID",
+        "Top3 Score (%)",
+        "Top3 Category_SA",
+        "Top3 ID",
     ]
 
     header_fill = PatternFill(start_color="0F172A", end_color="0F172A", fill_type="solid")
@@ -503,14 +679,27 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
         cell.font = header_font
         cell.alignment = Alignment(vertical="center", wrap_text=True)
 
-    for row in result.rows:
-        top = row.matches[0] if row.matches else None
+    high_count = 0
+    medium_count = 0
+    low_count = 0
+    none_count = 0
+
+    for row_idx, row in enumerate(result.rows, start=2):
+        top = row.matches[0] if len(row.matches) > 0 else None
+        top2 = row.matches[1] if len(row.matches) > 1 else None
+        top3 = row.matches[2] if len(row.matches) > 2 else None
         req = top.requirement if top else None
-        qa_text = ""
-        if req and req.qa_items:
-            qa_text = "\n\n".join(
-                f"Q: {qa.question}\nA: {qa.answer}" for qa in req.qa_items
-            )
+
+        level_label, level_color = _match_level(top.score if top else None)
+        if level_label == "High":
+            high_count += 1
+        elif level_label == "Medium":
+            medium_count += 1
+        elif level_label == "Low":
+            low_count += 1
+        else:
+            none_count += 1
+
         ws.append(
             [
                 row.row_number,
@@ -518,6 +707,7 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
                 row.object_type or "",
                 row.section_heading or "",
                 row.query,
+                level_label,
                 round(top.score * 100, 1) if top else "",
                 round(top.semantic_score * 100, 1) if top else "",
                 round(top.lexical_score * 100, 1) if top else "",
@@ -533,21 +723,98 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
                 req.system_feature or "" if req else "",
                 req.target_doc or "" if req else "",
                 ", ".join(top.matched_terms) if top else "",
-                qa_text,
+                _format_qa_text(req.qa_items) if req else "",
+                round(top2.score * 100, 1) if top2 else "",
+                (top2.requirement.category_sa or "") if top2 else "",
+                (top2.requirement.customer_object_id or top2.requirement.source_row_id or "")
+                if top2
+                else "",
+                round(top3.score * 100, 1) if top3 else "",
+                (top3.requirement.category_sa or "") if top3 else "",
+                (top3.requirement.customer_object_id or top3.requirement.source_row_id or "")
+                if top3
+                else "",
             ]
         )
 
-    for r_idx in range(2, len(result.rows) + 2):
+        level_cell = ws.cell(row=row_idx, column=6)
+        level_cell.fill = PatternFill(
+            start_color=level_color, end_color=level_color, fill_type="solid"
+        )
+        level_cell.font = Font(bold=True)
+
         for c_idx in range(1, len(headers) + 1):
-            ws.cell(row=r_idx, column=c_idx).alignment = wrap_top
+            ws.cell(row=row_idx, column=c_idx).alignment = wrap_top
 
     ws.freeze_panes = "A2"
     col_widths = [
-        10, 22, 16, 26, 46, 12, 13, 11, 16, 20, 46, 36, 14, 16, 24, 16, 10, 20, 16, 24, 46
+        10, 22, 16, 24, 44, 12, 13, 14, 12, 16, 20, 44, 34, 14, 16, 24, 16, 10,
+        20, 16, 22, 42, 13, 15, 20, 13, 15, 20,
     ]
     for i, w in enumerate(col_widths, start=1):
         ws.column_dimensions[get_column_letter(i)].width = w
 
+    # Sheet 2: All Top-K matches expanded (one row per incoming row × candidate rank)
+    topk_ws = wb.create_sheet("All_TopK_Matches")
+    topk_headers = [
+        "Excel Row",
+        "Customer Object ID",
+        "Customer Requirement",
+        "Rank",
+        "Score (%)",
+        "Semantic (%)",
+        "BM25 (%)",
+        "Matched Project",
+        "Matched ID",
+        "A_Category_SA",
+        "A_CategorySupport",
+        "A_ASIL",
+        "Matched Content",
+        "Matched Chinese",
+        "Matched Terms",
+        "Reference Q&A",
+    ]
+    topk_ws.append(topk_headers)
+    for col_idx in range(1, len(topk_headers) + 1):
+        cell = topk_ws.cell(row=1, column=col_idx)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(vertical="center", wrap_text=True)
+
+    topk_row_idx = 2
+    for row in result.rows:
+        for match in row.matches:
+            m_req = match.requirement
+            topk_ws.append(
+                [
+                    row.row_number,
+                    row.customer_object_id or "",
+                    row.query,
+                    match.rank,
+                    round(match.score * 100, 1),
+                    round(match.semantic_score * 100, 1),
+                    round(match.lexical_score * 100, 1),
+                    m_req.source_project,
+                    m_req.customer_object_id or m_req.source_row_id or "",
+                    m_req.category_sa or "",
+                    m_req.category_support or "",
+                    m_req.asil or "",
+                    m_req.content,
+                    m_req.content_zh or "",
+                    ", ".join(match.matched_terms),
+                    _format_qa_text(m_req.qa_items),
+                ]
+            )
+            for c_idx in range(1, len(topk_headers) + 1):
+                topk_ws.cell(row=topk_row_idx, column=c_idx).alignment = wrap_top
+            topk_row_idx += 1
+
+    topk_ws.freeze_panes = "A2"
+    topk_widths = [10, 22, 42, 7, 11, 12, 11, 16, 20, 14, 16, 16, 44, 34, 22, 42]
+    for i, w in enumerate(topk_widths, start=1):
+        topk_ws.column_dimensions[get_column_letter(i)].width = w
+
+    # Sheet 3: Summary & confidence distribution
     summary = wb.create_sheet("Summary")
     summary_rows = [
         ["Item", "Value"],
@@ -561,11 +828,19 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
         ["Embedding Model", result.embedding_model],
         ["Semantic Weight", result.semantic_weight],
         ["BM25 Weight", result.lexical_weight],
+        ["High Matches (>=65%)", high_count],
+        ["Medium Matches (40-64.9%)", medium_count],
+        ["Low Matches (<40%)", low_count],
+        ["No Match", none_count],
     ]
     for s_row in summary_rows:
         summary.append(s_row)
-    summary.column_dimensions["A"].width = 24
+    summary.column_dimensions["A"].width = 28
     summary.column_dimensions["B"].width = 48
+    summary.cell(row=1, column=1).fill = header_fill
+    summary.cell(row=1, column=1).font = header_font
+    summary.cell(row=1, column=2).fill = header_fill
+    summary.cell(row=1, column=2).font = header_font
 
     buffer = io.BytesIO()
     wb.save(buffer)

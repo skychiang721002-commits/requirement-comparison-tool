@@ -33,6 +33,8 @@ _TOKEN_RE = re.compile(
 # Repair obvious mid-word line breaks from PDF/DOORS table copy-paste, e.g. "REQUIREME\nT"
 _BROKEN_WORD_RE = re.compile(r"\b([A-Za-z]{4,})\n([A-Za-z]{1,2})\b")
 _STICKY_BOUNDARY_RE = re.compile(r"([a-z0-9\"])([A-Z][a-z]{2,})")
+_STICKY_SUFFIX_LOWER_RE = re.compile(r"(_[A-Za-z])([a-z]{2,})\b")
+_STICKY_SUFFIX_UPPER_RE = re.compile(r"(_[A-Za-z])([A-Z]{2,})\b")
 _WHITESPACE_RE = re.compile(r"[ \t\f\v]+")
 _MULTI_NEWLINE_RE = re.compile(r"\n{3,}")
 
@@ -69,8 +71,10 @@ def tokenize_for_bm25(text: str) -> list[str]:
     normalized = normalize_for_indexing(text)
     if not normalized:
         return []
-    # Separate stuck boundaries such as `17"_Xcan` -> `17"_X can` without hurting acronyms
-    expanded = _STICKY_BOUNDARY_RE.sub(r"\1 \2", normalized)
+    # Separate stuck boundaries such as `17"_Xcan`, `17"_Xis`, `17"_XPCBA`
+    expanded = _STICKY_SUFFIX_LOWER_RE.sub(r"\1 \2", normalized)
+    expanded = _STICKY_SUFFIX_UPPER_RE.sub(r"\1 \2", expanded)
+    expanded = _STICKY_BOUNDARY_RE.sub(r"\1 \2", expanded)
     tokens: list[str] = []
     for raw_tok in _TOKEN_RE.findall(expanded):
         tok = raw_tok.lower().strip("._/")

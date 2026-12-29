@@ -116,6 +116,17 @@ export interface ImportCommitResponse {
   warnings: string[]
 }
 
+export interface QAImportCommitResponse {
+  filename: string
+  sheet_name: string
+  total_rows: number
+  attached_count: number
+  duplicate_skipped_count: number
+  unmatched_count: number
+  skipped_count: number
+  unmatched_ids: string[]
+}
+
 export interface ImportBatch {
   id: number
   filename: string
@@ -138,6 +149,8 @@ export interface HealthResponse {
   embedding_model: string
   hybrid_semantic_weight: number
   hybrid_lexical_weight: number
+  offline_mode?: boolean
+  frontend_served?: boolean
 }
 
 export interface RebuildIndexResponse {

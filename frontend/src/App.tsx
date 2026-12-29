@@ -89,6 +89,14 @@ export function App() {
             <span className={`status-dot ${health ? '' : 'offline'}`} />
             {health ? (
               <span>
+                {health.offline_mode && (
+                  <span
+                    className="badge badge-success"
+                    style={{ marginRight: 6, padding: '1px 6px' }}
+                  >
+                    離線
+                  </span>
+                )}
                 {health.requirement_count} 筆需求 · {health.qa_count} 則 Q&amp;A ·{' '}
                 <span className="mono">{health.embedding_model.split('/').pop()}</span>
               </span>
@@ -100,16 +108,18 @@ export function App() {
       </header>
 
       <main className="main-container">
-        {tab === 'compare' && (
+        <div style={{ display: tab === 'compare' ? 'block' : 'none' }}>
           <ComparePage filters={filters} defaultSemanticWeight={defaultSemanticWeight} />
-        )}
-        {tab === 'batch' && (
+        </div>
+        <div style={{ display: tab === 'batch' ? 'block' : 'none' }}>
           <BatchComparePage filters={filters} defaultSemanticWeight={defaultSemanticWeight} />
-        )}
+        </div>
         {tab === 'library' && (
           <LibraryPage filters={filters} onDataChanged={() => void refreshMeta()} />
         )}
-        {tab === 'import' && <ImportPage onImported={() => void refreshMeta()} />}
+        {tab === 'import' && (
+          <ImportPage filters={filters} onImported={() => void refreshMeta()} />
+        )}
       </main>
     </div>
   )
