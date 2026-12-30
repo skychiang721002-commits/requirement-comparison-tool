@@ -201,8 +201,9 @@ def test_export_batch_compare_has_three_sheets_and_top3(test_client) -> None:
     # 6 incoming rows × 3 matches = 18 rows + 1 header = 19 rows
     assert wb["All_TopK_Matches"].max_row == 19
     summary_items = [row[0] for row in wb["Summary"].iter_rows(values_only=True)]
-    assert "High Matches (>=65%)" in summary_items
-    assert "Medium Matches (40-64.9%)" in summary_items
+    assert "High Matches (>=80%)" in summary_items
+    assert "Medium Matches (75-79.9%)" in summary_items
+    assert "Low Matches (<75%)" in summary_items
     assert "Stage 1: ID Exact Matches" in summary_items
     assert "Stage 2: BM25 100% Exact Matches" in summary_items
     assert "Stage 3: Semantic Matches" in summary_items

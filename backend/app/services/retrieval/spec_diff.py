@@ -341,10 +341,10 @@ def analyze_spec_diff(query: str, document: str) -> SpecDiffResult:
 
 
 def apply_spec_diff_penalty(raw_score: float, diff: SpecDiffResult) -> float:
-    """Apply Option A penalty and cap score below High (>=0.65) when critical specs differ."""
+    """Apply Option A penalty and cap score below High (>=0.80) when critical specs differ."""
     if not diff.has_diff:
         return round(raw_score, 4)
     adjusted = max(0.0, raw_score - diff.penalty)
-    if adjusted >= 0.65:
-        adjusted = 0.64
+    if adjusted >= 0.80:
+        adjusted = 0.79
     return round(adjusted, 4)

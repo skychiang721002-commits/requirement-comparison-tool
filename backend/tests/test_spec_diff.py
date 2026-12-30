@@ -72,7 +72,25 @@ def test_analyze_spec_diff_detects_value_change_and_caps_penalty() -> None:
     assert diff.summary is not None
     assert "105°C" in diff.summary
     assert "85°C" in diff.summary
-    assert apply_spec_diff_penalty(0.95, diff) == 0.64
+    assert apply_spec_diff_penalty(0.95, diff) == round(0.95 - diff.penalty, 4)
+
+    # High raw score with minimum penalty is capped at 0.79 (below High >=0.80)
+    from app.services.retrieval.spec_diff import SpecDiffResult
+
+    light_diff = SpecDiffResult(
+        has_diff=True, penalty=0.12, summary="diff", query_only=["1"], doc_only=["2"]
+    )
+    assert apply_spec_diff_penalty(0.98, light_diff) == 0.79
+
+
+def test_match_level_thresholds_80_75() -> None:
+    from app.services.excel_service import _match_level
+
+    assert _match_level(0.80)[0] == "High"
+    assert _match_level(0.799)[0] == "Medium"
+    assert _match_level(0.75)[0] == "Medium"
+    assert _match_level(0.749)[0] == "Low"
+    assert _match_level(0.95, has_spec_diff=True)[0] == "Spec Diff"
 
 
 def test_analyze_spec_diff_equivalent_units_and_partial_query() -> None:
@@ -118,11 +136,27 @@ def test_hybrid_retriever_prefers_exact_numeric_match_and_downgrades_mismatch() 
     )
     assert results[0][0].requirement.id == 2
     assert results[0][0].has_spec_diff is False
-    assert results[0][0].score >= 0.65
+    assert results[0][0].semantic_score == 1.0
+    assert results[0][0].score > results[0][1].score
 
     assert results[0][1].requirement.id == 1
     assert results[0][1].has_spec_diff is True
-    assert results[0][1].score <= 0.64
+    assert results[0][1].score <= 0.79
+
+    # In Stage 3 (100% semantic), exact match hits >= 0.80 while mismatch stays <= 0.79
+    sem_results, _, _ = retriever.compare_batch(
+        ["The central display shall operate from -40°C to +105°C continuously."],
+        [doc_85, doc_105, doc_other],
+        top_k=2,
+        semantic_weight=1.0,
+        lexical_weight=0.0,
+    )
+    assert sem_results[0][0].requirement.id == 2
+    assert sem_results[0][0].has_spec_diff is False
+    assert sem_results[0][0].score >= 0.80
+    assert sem_results[0][1].requirement.id == 1
+    assert sem_results[0][1].has_spec_diff is True
+    assert sem_results[0][1].score <= 0.79
 
     # Case 2: Only 85°C exists -> still #1 for reference, but downgraded & flagged
     only_old, _, _ = retriever.compare_batch(
@@ -132,7 +166,7 @@ def test_hybrid_retriever_prefers_exact_numeric_match_and_downgrades_mismatch() 
     )
     assert only_old[0][0].requirement.id == 1
     assert only_old[0][0].has_spec_diff is True
-    assert only_old[0][0].score <= 0.64
+    assert only_old[0][0].score <= 0.79
     assert only_old[0][0].spec_diff_summary is not None
     assert "105°C" in only_old[0][0].spec_diff_summary
     assert "85°C" in only_old[0][0].spec_diff_summary
@@ -164,7 +198,7 @@ def test_api_and_excel_export_flag_spec_diff(test_client: TestClient) -> None:
     top = cmp_res.json()["matches"][0]
     assert top["requirement"]["customer_object_id"] == "SYN-T1"
     assert top["has_spec_diff"] is True
-    assert top["score"] <= 0.64
+    assert top["score"] <= 0.79
     assert top["raw_score"] is not None and top["raw_score"] > top["score"]
     assert "105°C" in (top["spec_diff_summary"] or "")
 

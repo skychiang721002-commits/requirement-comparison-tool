@@ -899,9 +899,9 @@ def _match_level(
         return "BM25 Exact", "DCFCE7", "047857"
     if has_spec_diff:
         return "Spec Diff", "FFEDD5", "C2410C"
-    if score >= 0.65:
+    if score >= 0.80:
         return "High", "DCFCE7", "047857"
-    if score >= 0.40:
+    if score >= 0.75:
         return "Medium", "FEF3C7", "B45309"
     return "Low", "F1F5F9", "475569"
 
@@ -1104,10 +1104,10 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
         ["Embedding Model", result.embedding_model],
         ["Semantic Weight", result.semantic_weight],
         ["BM25 Weight", result.lexical_weight],
-        ["High Matches (>=65%)", high_count],
+        ["High Matches (>=80%)", high_count],
         ["Spec Diff Matches (Review)", spec_diff_count],
-        ["Medium Matches (40-64.9%)", medium_count],
-        ["Low Matches (<40%)", low_count],
+        ["Medium Matches (75-79.9%)", medium_count],
+        ["Low Matches (<75%)", low_count],
         ["No Match", none_count],
     ]
     for s_row in summary_rows:
