@@ -152,7 +152,7 @@ from app.services.embedding.factory import get_embedding_provider
 s = get_settings()
 app = create_app()
 assert app.state.frontend_served is True, 'frontend_dist not served!'
-assert any(r.path == '/api/v1/imports/commit-async' for r in app.routes), 'async import route missing!'
+assert '/api/v1/imports/commit-async' in app.openapi().get('paths', {}), 'async import route missing!'
 p = get_embedding_provider(s)
 vecs = p.embed_queries(['The display shall operate from -40C to +85C.'])
 assert vecs.shape[0] == 1 and vecs.shape[1] > 0, f'Unexpected vector shape: {vecs.shape}'
