@@ -1,6 +1,7 @@
 #requires -Version 5.1
 param(
     [string]$PythonVersion = "3.12.10",
+    [string]$NodeVersion = "22.14.0",
     [string]$ModelId = "microsoft/harrier-oss-v1-270m",
     [string]$OutputRoot = "dist_portable",
     [string]$BundleName = "RequirementComparisonTool-Portable-Win64",
@@ -10,6 +11,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = (Resolve-Path (Join-Path $ScriptDir "..\..")).Path
@@ -25,6 +28,7 @@ Write-Host "=== Building Windows 64-bit CPU Offline Portable Bundle ===" -Foregr
 Write-Host "RepoRoot  : $RepoRoot"
 Write-Host "BundleDir : $BundleDir"
 Write-Host "Python    : $PythonVersion (embeddable amd64)"
+Write-Host "Node.js   : $NodeVersion (auto-portable if npm not installed)"
 Write-Host "Model     : $ModelId"
 
 New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null
@@ -34,14 +38,52 @@ $FrontendDir = Join-Path $RepoRoot "frontend"
 $FrontendDist = Join-Path $FrontendDir "dist"
 if (-not $SkipFrontendBuild) {
     Write-Host "`n[1/9] Building frontend (React + Vite)..." -ForegroundColor Yellow
+
+    $NpmCommand = Get-Command npm -ErrorAction SilentlyContinue
+    if ($NpmCommand) {
+        $NpmCmdInfo = Get-Command npm.cmd -ErrorAction SilentlyContinue | Select-Object -First 1
+        $NpmCmd = if ($NpmCmdInfo) { $NpmCmdInfo.Source } else { "npm" }
+        Write-Host "Using system npm: $NpmCmd"
+    } else {
+        Write-Host "npm not found on system. Downloading portable Node.js v$NodeVersion (win-x64)..." -ForegroundColor Cyan
+        $NodeZipName = "node-v$NodeVersion-win-x64.zip"
+        $NodeZipPath = Join-Path $CacheDir $NodeZipName
+        $NodeUrl = "https://nodejs.org/dist/v$NodeVersion/$NodeZipName"
+        if (-not (Test-Path $NodeZipPath)) {
+            Invoke-WebRequest -Uri $NodeUrl -OutFile $NodeZipPath -UseBasicParsing
+        }
+        $NodeExtractRoot = Join-Path $CacheDir "node"
+        $NodeDir = Join-Path $NodeExtractRoot "node-v$NodeVersion-win-x64"
+        if (-not (Test-Path (Join-Path $NodeDir "npm.cmd"))) {
+            if (Test-Path $NodeExtractRoot) {
+                Remove-Item -Recurse -Force $NodeExtractRoot
+            }
+            New-Item -ItemType Directory -Force -Path $NodeExtractRoot | Out-Null
+            Expand-Archive -Path $NodeZipPath -DestinationPath $NodeExtractRoot -Force
+        }
+        $env:PATH = "$NodeDir;$env:PATH"
+        $NpmCmd = Join-Path $NodeDir "npm.cmd"
+        Write-Host "Using portable Node.js: $NodeDir"
+    }
+
     Push-Location $FrontendDir
     try {
         if (Test-Path "package-lock.json") {
-            npm ci
+            & $NpmCmd ci --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "npm ci failed; falling back to npm install (cross-OS lockfile)..." -ForegroundColor DarkYellow
+                if (Test-Path "node_modules") {
+                    Remove-Item -Recurse -Force "node_modules"
+                }
+                & $NpmCmd install --no-audit --no-fund
+                if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
+            }
         } else {
-            npm install
+            & $NpmCmd install --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
         }
-        npm run build
+        & $NpmCmd run build
+        if ($LASTEXITCODE -ne 0) { throw "Frontend build failed" }
     } finally {
         Pop-Location
     }

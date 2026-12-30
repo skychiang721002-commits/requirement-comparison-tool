@@ -23,14 +23,16 @@
 
 ## 步驟一：在「有網路」的 Windows 10/11 電腦打包
 
-開啟 PowerShell（需先裝有 Node.js 20+ 以編譯一次前端），切換到專案根目錄執行：
+這台有網路的電腦**不需要安裝 Git、Python 或 Node.js**（若找不到 `npm`，腳本會自動下載官方免安裝版 Node.js 22 到 `_cache` 目錄暫用，不會修改系統設定）。
+
+下載最新程式碼 ZIP 並解壓縮後，在專案根目錄開啟 PowerShell 執行：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\portable_win64\build_portable_win64.ps1 -CreateZip
 ```
 
 腳本會自動完成：
-1. 編譯前端（`frontend\dist`）
+1. 編譯前端（`frontend\dist`，未安裝 Node.js 時會自動下載免安裝版 `node-v22.14.0-win-x64.zip`）
 2. 下載官方嵌入式 `python-3.12.10-embed-amd64.zip` 並設定 `python312._pth`
 3. 安裝 **CPU-only PyTorch**（省下約 2.5 GB GPU/CUDA 套件體積）與 `sentence-transformers`、FastAPI 等套件
 4. 呼叫 `scripts\download_model.py` 將 **`microsoft/harrier-oss-v1-270m`** 下載成實體檔案（避免 USB 複製時 symlink 失效）
@@ -39,6 +41,7 @@ powershell -ExecutionPolicy Bypass -File scripts\portable_win64\build_portable_w
 7. 輸出隨身碟可直接帶走的壓縮檔：`dist_portable\RequirementComparisonTool-Portable-Win64.zip`
 
 > **可選參數**
+> - `-NodeVersion "22.14.0"`：指定未安裝 Node.js 時自動下載的免安裝版版本
 > - `-ModelId "microsoft/harrier-oss-v1-0.6b"`：若離線機記憶體充裕（4 GB+）可改打包 0.6B 版本
 > - `-SkipFrontendBuild`：若 `frontend\dist` 已建置完成，跳過 npm 建置
 > - `-SkipVcRedist`：跳過下載 `vc_redist.x64.exe`
