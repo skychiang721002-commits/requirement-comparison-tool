@@ -98,6 +98,12 @@ if (Test-Path $DstApp) {
 Copy-Item -Recurse -Force (Join-Path $RepoRoot "backend\app") $DstApp
 Get-ChildItem -Path $DstApp -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
+$StaleSiteApp = Join-Path $BundleAbs "python\Lib\site-packages\app"
+if (Test-Path $StaleSiteApp) {
+    Remove-Item -Recurse -Force $StaleSiteApp
+    Write-Host "Removed stale site-packages\app so backend\app is always used." -ForegroundColor DarkYellow
+}
+
 if (Test-Path $DstFrontend) {
     Remove-Item -Recurse -Force $DstFrontend
 }
@@ -146,6 +152,7 @@ from app.services.embedding.factory import get_embedding_provider
 s = get_settings()
 app = create_app()
 assert app.state.frontend_served is True, 'frontend_dist not served!'
+assert any(r.path == '/api/v1/imports/commit-async' for r in app.routes), 'async import route missing!'
 p = get_embedding_provider(s)
 vecs = p.embed_queries(['The display shall operate from -40C to +85C.'])
 assert vecs.shape[0] == 1 and vecs.shape[1] > 0, f'Unexpected vector shape: {vecs.shape}'

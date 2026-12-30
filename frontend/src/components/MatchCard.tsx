@@ -9,15 +9,28 @@ interface MatchCardProps {
 }
 
 export function MatchCard({ match, defaultExpandedQA = true }: MatchCardProps) {
-  const { requirement: req, rank, score, semantic_score, lexical_score, matched_terms } = match
+  const {
+    requirement: req,
+    rank,
+    score,
+    raw_score,
+    has_spec_diff = false,
+    spec_diff_summary,
+    query_only_specs = [],
+    doc_only_specs = [],
+    semantic_score,
+    lexical_score,
+    matched_terms,
+  } = match
   const [qaOpen, setQaOpen] = useState(defaultExpandedQA)
 
   return (
-    <article className="match-card">
+    <article className={`match-card ${has_spec_diff ? 'spec-diff' : ''}`}>
       <div className="match-header">
         <div className="stack" style={{ gap: 6, flex: 1 }}>
           <div className="row" style={{ gap: 8 }}>
             <span className="rank-pill">#{rank}</span>
+            {has_spec_diff && <span className="badge badge-spec-diff">⚠ 數值規格不同</span>}
             <span className="badge badge-primary">{req.source_project}</span>
             {(req.customer_object_id || req.source_row_id) && (
               <span className="badge mono">
@@ -43,8 +56,33 @@ export function MatchCard({ match, defaultExpandedQA = true }: MatchCardProps) {
           score={score}
           semanticScore={semantic_score}
           lexicalScore={lexical_score}
+          hasSpecDiff={has_spec_diff}
+          rawScore={raw_score}
         />
       </div>
+
+      {has_spec_diff && (
+        <div className="spec-diff-banner" role="alert">
+          <div className="spec-diff-title">
+            ⚠ 偵測到關鍵數值差異（已自動降級分數，請確認規格變更）
+          </div>
+          {spec_diff_summary && <div className="spec-diff-summary">{spec_diff_summary}</div>}
+          {(query_only_specs.length > 0 || doc_only_specs.length > 0) && (
+            <div className="row" style={{ gap: 6, marginTop: 4 }}>
+              {query_only_specs.length > 0 && (
+                <span className="badge badge-spec-diff mono">
+                  新需求：{query_only_specs.slice(0, 5).join(', ')}
+                </span>
+              )}
+              {doc_only_specs.length > 0 && (
+                <span className="badge mono">
+                  歷史庫：{doc_only_specs.slice(0, 5).join(', ')}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="req-content">
         <HighlightedText text={req.content} terms={matched_terms} />
