@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
@@ -15,6 +15,7 @@ router = APIRouter(tags=["health"])
 
 @router.get("/health", response_model=HealthResponse)
 def health_check(
+    request: Request,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> HealthResponse:
@@ -35,6 +36,8 @@ def health_check(
         embedding_model=provider.model_name,
         hybrid_semantic_weight=settings.hybrid_semantic_weight,
         hybrid_lexical_weight=settings.hybrid_lexical_weight,
+        offline_mode=settings.embedding_local_files_only,
+        frontend_served=bool(getattr(request.app.state, "frontend_served", False)),
     )
 
 

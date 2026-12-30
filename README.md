@@ -10,7 +10,7 @@
 - **批次 Excel 比對與匯出**：直接上傳新客戶需求清單 Excel（如 B 欄 `Specification Analysis`），一鍵完成全表比對、在網頁檢視每列 Top-K 結果，並匯出排版完成的 `.xlsx` 報告。
 - **SQLite 起步、PostgreSQL 就緒**：使用 SQLAlchemy 2.0 + Alembic，本機零設定即可跑；更換 `DATABASE_URL` 即可遷移至 PostgreSQL。
 
-詳細架構說明請見 [docs/architecture.md](docs/architecture.md)。
+詳細架構說明請見 [docs/architecture.md](docs/architecture.md)；若需部署至**完全無網路的 Windows 10/11（免安裝 Python / Node.js 可攜版）**，請見 [docs/offline-deployment.md](docs/offline-deployment.md)。
 
 ## 專案結構
 

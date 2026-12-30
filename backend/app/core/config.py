@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     # Embedding provider: "sentence_transformers" (production) or "mock" (tests/offline dev)
     embedding_provider: str = "sentence_transformers"
     embedding_model: str = "microsoft/harrier-oss-v1-270m"
+    embedding_local_files_only: bool = False
     embedding_query_instruction: str = (
         "Given a customer technical requirement, retrieve similar historical requirements "
         "with relevant classification and Q&A records."
@@ -29,6 +30,7 @@ class Settings(BaseSettings):
     hybrid_semantic_weight: float = 0.65
     hybrid_lexical_weight: float = 0.35
 
+    frontend_dist_dir: str | None = None
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     @property

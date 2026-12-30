@@ -28,6 +28,17 @@ class ImportCommitResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class QAImportCommitResponse(BaseModel):
+    filename: str
+    sheet_name: str
+    total_rows: int
+    attached_count: int
+    duplicate_skipped_count: int
+    unmatched_count: int
+    skipped_count: int
+    unmatched_ids: list[str] = Field(default_factory=list)
+
+
 class ImportBatchOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

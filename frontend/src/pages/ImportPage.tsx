@@ -1,12 +1,16 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api/client'
+import { FileDropzone } from '../components/FileDropzone'
 import type {
+  FilterOptionsResponse,
   ImportBatch,
   ImportCommitResponse,
   ImportPreviewResponse,
+  QAImportCommitResponse,
 } from '../types/api'
 
 interface ImportPageProps {
+  filters: FilterOptionsResponse
   onImported: () => void
 }
 
@@ -26,7 +30,7 @@ const MAPPING_FIELDS: Array<{ key: string; label: string; required?: boolean }> 
   { key: 'qa_answer', label: 'Q&A 回覆（QA_Answer）' },
 ]
 
-export function ImportPage({ onImported }: ImportPageProps) {
+export function ImportPage({ filters, onImported }: ImportPageProps) {
   const [file, setFile] = useState<File | null>(null)
   const [preview, setPreview] = useState<ImportPreviewResponse | null>(null)
   const [sheetName, setSheetName] = useState('')
@@ -41,6 +45,12 @@ export function ImportPage({ onImported }: ImportPageProps) {
   const [commitResult, setCommitResult] = useState<ImportCommitResponse | null>(null)
   const [rebuildMsg, setRebuildMsg] = useState<string | null>(null)
   const [batches, setBatches] = useState<ImportBatch[]>([])
+
+  const [qaFile, setQaFile] = useState<File | null>(null)
+  const [qaProject, setQaProject] = useState('')
+  const [qaLoading, setQaLoading] = useState(false)
+  const [qaResult, setQaResult] = useState<QAImportCommitResponse | null>(null)
+  const [qaError, setQaError] = useState<string | null>(null)
 
   async function loadBatches() {
     try {
@@ -67,8 +77,7 @@ export function ImportPage({ onImported }: ImportPageProps) {
     }
   }
 
-  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const selected = e.target.files?.[0] || null
+  function handleFileSelect(selected: File | null) {
     setFile(selected)
     if (selected) {
       const stem = selected.name.replace(/\.(xlsx|xlsm|csv)$/i, '')
@@ -107,6 +116,28 @@ export function ImportPage({ onImported }: ImportPageProps) {
     }
   }
 
+  async function handleCommitQA() {
+    if (!qaFile) {
+      setQaError('請先選擇 Q&A Excel / CSV 檔案。')
+      return
+    }
+    setQaLoading(true)
+    setQaError(null)
+    setQaResult(null)
+    try {
+      const form = new FormData()
+      form.append('file', qaFile)
+      if (qaProject) form.append('source_project', qaProject)
+      const res = await api.commitQAImport(form)
+      setQaResult(res)
+      onImported()
+    } catch (err) {
+      setQaError(err instanceof Error ? err.message : 'Q&A 匯入失敗')
+    } finally {
+      setQaLoading(false)
+    }
+  }
+
   async function handleRebuild() {
     setRebuilding(true)
     setError(null)
@@ -135,7 +166,7 @@ export function ImportPage({ onImported }: ImportPageProps) {
         </div>
         <div className="row">
           <a href={api.templateUrl} className="btn">
-            下載 Excel 範本
+            下載 SA 範本
           </a>
           <button
             type="button"
@@ -152,17 +183,12 @@ export function ImportPage({ onImported }: ImportPageProps) {
       {error && <div className="alert alert-error">{error}</div>}
 
       <div className="panel stack">
-        <div className="dropzone">
-          <input
-            id="import-file-input"
-            type="file"
-            accept=".xlsx,.xlsm,.csv"
-            onChange={handleFileChange}
-          />
-          <p style={{ marginTop: 8, fontSize: 12.5, color: 'var(--text-muted)' }}>
-            支援 `.xlsx`、`.xlsm`、`.csv`（可試用 `sample_data/historical_sa_sample.csv`）
-          </p>
-        </div>
+        <FileDropzone
+          id="import-file-input"
+          file={file}
+          hint="支援 .xlsx、.xlsm、.csv（可試用 sample_data/historical_sa_sample.csv）"
+          onFileSelect={handleFileSelect}
+        />
 
         {preview && (
           <>
@@ -238,7 +264,7 @@ export function ImportPage({ onImported }: ImportPageProps) {
                     checked={skipHeadings}
                     onChange={(e) => setSkipHeadings(e.target.checked)}
                   />
-                  略過 `Heading` 列（並作為後續需求章節標題）
+                  略過 Heading 列（並作為後續需求章節標題）
                 </label>
                 <label className="checkbox-row">
                   <input
@@ -272,6 +298,74 @@ export function ImportPage({ onImported }: ImportPageProps) {
             {commitResult.warnings.length > 0 && (
               <div style={{ marginTop: 6, color: 'var(--warning)' }}>
                 提醒：{commitResult.warnings.join(' / ')}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="panel stack" id="qa-import-panel">
+        <div className="row-between">
+          <div>
+            <h3 style={{ fontSize: 15 }}>補充匯入 Q&amp;A 問答紀錄（依 A_CustomerObjectID 自動關聯）</h3>
+            <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 3 }}>
+              可將另外整理的客戶問答表批次掛載回既有歷史需求（重複的問答會自動略過，可安心重跑）。
+            </p>
+          </div>
+          <a href={api.qaTemplateUrl} className="btn btn-sm">
+            下載 Q&amp;A 範本
+          </a>
+        </div>
+
+        <FileDropzone
+          id="qa-import-file-input"
+          file={qaFile}
+          hint="欄位需包含 A_CustomerObjectID（或 ID）與 QA_Question（選填 QA_Answer、QA_Notes）"
+          onFileSelect={(f) => {
+            setQaFile(f)
+            setQaResult(null)
+            setQaError(null)
+          }}
+        />
+
+        <div className="row-between">
+          <div className="field" style={{ minWidth: 220 }}>
+            <label htmlFor="qa-source-project">限定比對案別（選填）</label>
+            <select
+              id="qa-source-project"
+              className="select"
+              value={qaProject}
+              onChange={(e) => setQaProject(e.target.value)}
+            >
+              <option value="">全部案別</option>
+              {filters.source_projects.map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
+            </select>
+          </div>
+          <button
+            id="commit-qa-import-btn"
+            type="button"
+            className="btn btn-primary"
+            disabled={qaLoading || !qaFile}
+            onClick={() => void handleCommitQA()}
+          >
+            {qaLoading ? '關聯匯入中...' : '批次關聯 Q&A'}
+          </button>
+        </div>
+
+        {qaError && <div className="alert alert-error">{qaError}</div>}
+        {qaResult && (
+          <div className="alert alert-success">
+            已掛載 <strong>{qaResult.attached_count}</strong> 則新 Q&amp;A、略過重複{' '}
+            {qaResult.duplicate_skipped_count} 則、未找到對應需求 {qaResult.unmatched_count} 列、
+            空白略過 {qaResult.skipped_count} 列。
+            {qaResult.unmatched_ids.length > 0 && (
+              <div style={{ marginTop: 6, fontSize: 12 }}>
+                未對應 ID（前 {qaResult.unmatched_ids.length} 筆）：
+                <span className="mono">{qaResult.unmatched_ids.slice(0, 10).join(', ')}</span>
               </div>
             )}
           </div>

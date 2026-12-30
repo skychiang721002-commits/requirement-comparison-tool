@@ -36,3 +36,16 @@ def test_find_matched_terms_handles_accents_and_case() -> None:
     assert "ute-80-811" in matched
     assert "fiabilite" in matched
     assert "electronique" in matched
+
+
+def test_tokenize_splits_sticky_underscore_tokens() -> None:
+    text = (
+        'The PANEL_UNIT_17"_Xcan mount glass. '
+        'The PANEL_UNIT_17"_XPCBA sits behind the TFT panel.'
+    )
+    tokens = tokenize_for_bm25(text)
+    assert "mount" in tokens
+    assert "glass" in tokens
+    assert "pcba" in tokens
+    assert "tft" in tokens
+    assert "panel" in tokens

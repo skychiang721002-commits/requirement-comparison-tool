@@ -7,6 +7,7 @@ import type {
   ImportCommitResponse,
   ImportPreviewResponse,
   QAItem,
+  QAImportCommitResponse,
   RebuildIndexResponse,
   RequirementItem,
   RequirementListResponse,
@@ -128,6 +129,11 @@ export const api = {
   listImportBatches: () => request<ImportBatch[]>('/imports/batches'),
 
   templateUrl: `${API_BASE}/imports/template`,
+
+  qaTemplateUrl: `${API_BASE}/imports/qa-template`,
+
+  commitQAImport: (form: FormData) =>
+    request<QAImportCommitResponse>('/imports/qa', { method: 'POST', body: form }),
 
   compareBatch: (form: FormData) =>
     request<BatchCompareResponse>('/compare/batch', { method: 'POST', body: form }),

@@ -12,6 +12,8 @@ class HealthResponse(BaseModel):
     embedding_model: str
     hybrid_semantic_weight: float
     hybrid_lexical_weight: float
+    offline_mode: bool = False
+    frontend_served: bool = False
 
 
 class RebuildIndexResponse(BaseModel):

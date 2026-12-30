@@ -1,7 +1,23 @@
+import os
+import re
+from pathlib import Path
+
 import numpy as np
 
 from app.services.embedding.base import EmbeddingProvider
 from app.services.text_normalizer import normalize_for_indexing
+
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+
+def _looks_like_local_path(value: str) -> bool:
+    return (
+        value.startswith(".")
+        or value.startswith("/")
+        or value.startswith("\\")
+        or "\\" in value
+        or bool(_WINDOWS_DRIVE_RE.match(value))
+    )
 
 
 class SentenceTransformerProvider(EmbeddingProvider):
@@ -23,16 +39,31 @@ class SentenceTransformerProvider(EmbeddingProvider):
             "with relevant classification and Q&A records."
         ),
         device: str = "auto",
+        local_files_only: bool = False,
     ) -> None:
         self.model_name = model_name
         self.query_instruction = query_instruction.strip()
         self.device = device
+        self.local_files_only = local_files_only
         self._model = None
         self._dim: int | None = None
 
     def _load_model(self):
         if self._model is not None:
             return self._model
+
+        kwargs: dict[str, object] = {}
+        if self.local_files_only:
+            os.environ.setdefault("HF_HUB_OFFLINE", "1")
+            os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+            os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+            if _looks_like_local_path(self.model_name) and not Path(self.model_name).exists():
+                raise RuntimeError(
+                    f"Offline model directory not found: {self.model_name}. "
+                    "Please check EMBEDDING_MODEL in backend/.env or re-run model download."
+                )
+            kwargs["local_files_only"] = True
+
         try:
             from sentence_transformers import SentenceTransformer
         except ImportError as exc:
@@ -41,7 +72,6 @@ class SentenceTransformerProvider(EmbeddingProvider):
                 '`pip install -e ".[embedding]"` (or set EMBEDDING_PROVIDER=mock for tests).'
             ) from exc
 
-        kwargs = {}
         if self.device and self.device != "auto":
             kwargs["device"] = self.device
         self._model = SentenceTransformer(self.model_name, **kwargs)
