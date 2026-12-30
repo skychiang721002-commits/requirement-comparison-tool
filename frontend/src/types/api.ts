@@ -58,6 +58,7 @@ export interface MatchItem {
   spec_diff_summary?: string | null
   query_only_specs?: string[]
   doc_only_specs?: string[]
+  match_stage?: string | null
   semantic_score: number
   lexical_score: number
   matched_terms: string[]
@@ -93,6 +94,10 @@ export interface BatchCompareResponse {
   total_candidates: number
   semantic_weight: number
   lexical_weight: number
+  compare_mode?: string
+  stage1_id_matches?: number
+  stage2_bm25_matches?: number
+  stage3_semantic_matches?: number
   embedding_provider: string
   embedding_model: string
   rows: BatchCompareRow[]

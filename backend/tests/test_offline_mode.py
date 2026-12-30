@@ -189,14 +189,23 @@ def test_export_batch_compare_has_three_sheets_and_top3(test_client) -> None:
     assert wb.sheetnames == ["Comparison_Results", "All_TopK_Matches", "Summary"]
 
     comp_headers = [cell.value for cell in wb["Comparison_Results"][1]]
-    assert "Match Level" in comp_headers
-    assert "Top2 Score (%)" in comp_headers
-    assert "Top3 Score (%)" in comp_headers
+    assert len(comp_headers) == 22
+    assert comp_headers[2] == "Customer Object ID"
+    assert comp_headers[3] == "Matched ID"
+    assert comp_headers[4] == "Customer Requirement"
+    assert comp_headers[5] == "Matched Content"
+    assert comp_headers[7] == "Match Level"
+    assert comp_headers[8] == "Spec Diff Detail"
+    assert comp_headers[9] == "Top1 Score (%)"
+    assert comp_headers[21] == "Reference Q&A"
     # 6 incoming rows × 3 matches = 18 rows + 1 header = 19 rows
     assert wb["All_TopK_Matches"].max_row == 19
     summary_items = [row[0] for row in wb["Summary"].iter_rows(values_only=True)]
     assert "High Matches (>=65%)" in summary_items
     assert "Medium Matches (40-64.9%)" in summary_items
+    assert "Stage 1: ID Exact Matches" in summary_items
+    assert "Stage 2: BM25 100% Exact Matches" in summary_items
+    assert "Stage 3: Semantic Matches" in summary_items
 
 
 def test_resolve_frontend_dist_autodetects_repo_build() -> None:
