@@ -25,6 +25,9 @@ def get_embedding_provider(settings: Settings | None = None) -> EmbeddingProvide
             query_instruction=cfg.embedding_query_instruction,
             device=cfg.embedding_device,
             local_files_only=cfg.embedding_local_files_only,
+            batch_size=cfg.embedding_batch_size,
+            max_seq_length=cfg.embedding_max_seq_length,
+            cpu_threads=cfg.embedding_cpu_threads,
         )
     else:
         raise ValueError(

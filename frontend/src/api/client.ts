@@ -6,6 +6,7 @@ import type {
   ImportBatch,
   ImportCommitResponse,
   ImportPreviewResponse,
+  JobStatusResponse,
   QAItem,
   QAImportCommitResponse,
   RebuildIndexResponse,
@@ -38,7 +39,20 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: () => request<HealthResponse>('/health'),
 
-  rebuildIndex: () => request<RebuildIndexResponse>('/index/rebuild', { method: 'POST' }),
+  rebuildIndex: (missingOnly = false) =>
+    request<RebuildIndexResponse>(`/index/rebuild?missing_only=${missingOnly}`, { method: 'POST' }),
+
+  rebuildIndexAsync: (missingOnly = false) =>
+    request<JobStatusResponse>(`/index/rebuild-async?missing_only=${missingOnly}`, {
+      method: 'POST',
+    }),
+
+  listJobs: () => request<JobStatusResponse[]>('/jobs'),
+
+  getJob: (jobId: string) => request<JobStatusResponse>(`/jobs/${jobId}`),
+
+  cancelJob: (jobId: string) =>
+    request<JobStatusResponse>(`/jobs/${jobId}/cancel`, { method: 'POST' }),
 
   getFilters: () => request<FilterOptionsResponse>('/requirements/filters'),
 
@@ -126,6 +140,9 @@ export const api = {
   commitImport: (form: FormData) =>
     request<ImportCommitResponse>('/imports/commit', { method: 'POST', body: form }),
 
+  commitImportAsync: (form: FormData) =>
+    request<JobStatusResponse>('/imports/commit-async', { method: 'POST', body: form }),
+
   listImportBatches: () => request<ImportBatch[]>('/imports/batches'),
 
   templateUrl: `${API_BASE}/imports/template`,
@@ -137,6 +154,27 @@ export const api = {
 
   compareBatch: (form: FormData) =>
     request<BatchCompareResponse>('/compare/batch', { method: 'POST', body: form }),
+
+  compareBatchAsync: (form: FormData) =>
+    request<JobStatusResponse>('/compare/batch-async', { method: 'POST', body: form }),
+
+  exportJobExcel: async (jobId: string): Promise<{ blob: Blob; filename: string }> => {
+    const res = await fetch(`${API_BASE}/jobs/${jobId}/export`)
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`
+      try {
+        const data = await res.json()
+        if (data?.detail) detail = String(data.detail)
+      } catch {
+        // ignore
+      }
+      throw new Error(detail)
+    }
+    const disposition = res.headers.get('Content-Disposition') || ''
+    const match = disposition.match(/filename\*=UTF-8''([^;]+)/i)
+    const filename = match ? decodeURIComponent(match[1]) : 'comparison_results.xlsx'
+    return { blob: await res.blob(), filename }
+  },
 
   exportBatchExcel: async (form: FormData): Promise<{ blob: Blob; filename: string }> => {
     const res = await fetch(`${API_BASE}/compare/batch/export`, { method: 'POST', body: form })

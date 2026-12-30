@@ -1,16 +1,21 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
 import { FileDropzone } from '../components/FileDropzone'
+import { JobProgressCard } from '../components/JobProgressCard'
 import type {
   FilterOptionsResponse,
+  HealthResponse,
   ImportBatch,
   ImportCommitResponse,
   ImportPreviewResponse,
+  JobStatusResponse,
   QAImportCommitResponse,
+  RebuildIndexResponse,
 } from '../types/api'
 
 interface ImportPageProps {
   filters: FilterOptionsResponse
+  health: HealthResponse | null
   onImported: () => void
 }
 
@@ -30,7 +35,11 @@ const MAPPING_FIELDS: Array<{ key: string; label: string; required?: boolean }> 
   { key: 'qa_answer', label: 'Q&A 回覆（QA_Answer）' },
 ]
 
-export function ImportPage({ filters, onImported }: ImportPageProps) {
+function isJobActive(job: JobStatusResponse | null): boolean {
+  return job !== null && (job.status === 'queued' || job.status === 'running')
+}
+
+export function ImportPage({ filters, health, onImported }: ImportPageProps) {
   const [file, setFile] = useState<File | null>(null)
   const [preview, setPreview] = useState<ImportPreviewResponse | null>(null)
   const [sheetName, setSheetName] = useState('')
@@ -39,8 +48,9 @@ export function ImportPage({ filters, onImported }: ImportPageProps) {
   const [skipHeadings, setSkipHeadings] = useState(true)
   const [replaceProject, setReplaceProject] = useState(false)
 
-  const [loading, setLoading] = useState(false)
-  const [rebuilding, setRebuilding] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
+  const [activeJob, setActiveJob] = useState<JobStatusResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [commitResult, setCommitResult] = useState<ImportCommitResponse | null>(null)
   const [rebuildMsg, setRebuildMsg] = useState<string | null>(null)
@@ -52,6 +62,12 @@ export function ImportPage({ filters, onImported }: ImportPageProps) {
   const [qaResult, setQaResult] = useState<QAImportCommitResponse | null>(null)
   const [qaError, setQaError] = useState<string | null>(null)
 
+  const handledJobIdsRef = useRef<Set<string>>(new Set())
+  const jobRunning = isJobActive(activeJob)
+  const missingEmbeddings = health
+    ? Math.max(0, health.requirement_count - health.embedding_count)
+    : 0
+
   async function loadBatches() {
     try {
       setBatches(await api.listImportBatches())
@@ -62,7 +78,71 @@ export function ImportPage({ filters, onImported }: ImportPageProps) {
 
   useEffect(() => {
     void loadBatches()
+    // Reattach to any active import/rebuild job after a browser refresh.
+    void api
+      .listJobs()
+      .then((jobs) => {
+        const ongoing = jobs.find(
+          (j) =>
+            (j.job_type === 'import' || j.job_type === 'rebuild') &&
+            (j.status === 'queued' || j.status === 'running'),
+        )
+        if (ongoing) {
+          setActiveJob(ongoing)
+        }
+      })
+      .catch(() => {
+        // ignore startup failure
+      })
   }, [])
+
+  useEffect(() => {
+    if (!activeJob || !isJobActive(activeJob)) {
+      return
+    }
+    const jobId = activeJob.job_id
+    let cancelled = false
+
+    const poll = async () => {
+      try {
+        const updated = await api.getJob(jobId)
+        if (cancelled) return
+        setActiveJob(updated)
+        if (!isJobActive(updated) && !handledJobIdsRef.current.has(updated.job_id)) {
+          handledJobIdsRef.current.add(updated.job_id)
+          setCancelling(false)
+          await loadBatches()
+          onImported()
+          if (updated.status === 'failed') {
+            setError(updated.error || updated.message || '背景任務執行失敗')
+          } else if (updated.job_type === 'import' && updated.result) {
+            setCommitResult(updated.result as unknown as ImportCommitResponse)
+          } else if (updated.job_type === 'rebuild' && updated.result) {
+            const res = updated.result as unknown as RebuildIndexResponse
+            if (updated.status === 'cancelled') {
+              setRebuildMsg(updated.message)
+            } else {
+              setRebuildMsg(
+                `已完成重建：${res.rebuilt_count} 筆向量（模型 ${res.embedding_model}，${res.dimension} 維）。`,
+              )
+            }
+          }
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : '查詢任務進度失敗')
+        }
+      }
+    }
+
+    const timer = window.setInterval(() => {
+      void poll()
+    }, 750)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [activeJob, onImported])
 
   async function runPreview(targetFile: File, targetSheet?: string) {
     setError(null)
@@ -93,9 +173,10 @@ export function ImportPage({ filters, onImported }: ImportPageProps) {
       setError('請先選擇檔案並指定「需求內文」欄位。')
       return
     }
-    setLoading(true)
+    setSubmitting(true)
     setError(null)
     setCommitResult(null)
+    setRebuildMsg(null)
     try {
       const form = new FormData()
       form.append('file', file)
@@ -105,14 +186,14 @@ export function ImportPage({ filters, onImported }: ImportPageProps) {
       form.append('skip_headings', String(skipHeadings))
       form.append('replace_project', String(replaceProject))
 
-      const res = await api.commitImport(form)
-      setCommitResult(res)
+      const job = await api.commitImportAsync(form)
+      setActiveJob(job)
       await loadBatches()
       onImported()
     } catch (err) {
       setError(err instanceof Error ? err.message : '匯入失敗')
     } finally {
-      setLoading(false)
+      setSubmitting(false)
     }
   }
 
@@ -138,20 +219,30 @@ export function ImportPage({ filters, onImported }: ImportPageProps) {
     }
   }
 
-  async function handleRebuild() {
-    setRebuilding(true)
+  async function handleRebuild(missingOnly: boolean) {
+    setSubmitting(true)
     setError(null)
     setRebuildMsg(null)
+    setCommitResult(null)
     try {
-      const res = await api.rebuildIndex()
-      setRebuildMsg(
-        `已完成重建：${res.rebuilt_count} 筆向量（模型 ${res.embedding_model}，${res.dimension} 維）。`,
-      )
-      onImported()
+      const job = await api.rebuildIndexAsync(missingOnly)
+      setActiveJob(job)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '重建向量失敗')
+      setError(err instanceof Error ? err.message : '啟動重建向量任務失敗')
     } finally {
-      setRebuilding(false)
+      setSubmitting(false)
+    }
+  }
+
+  async function handleCancelJob() {
+    if (!activeJob) return
+    setCancelling(true)
+    try {
+      const updated = await api.cancelJob(activeJob.job_id)
+      setActiveJob(updated)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '中止任務失敗')
+      setCancelling(false)
     }
   }
 
@@ -161,23 +252,43 @@ export function ImportPage({ filters, onImported }: ImportPageProps) {
         <div>
           <h2>匯入歷史 SA 資料庫</h2>
           <p>
-            上傳已分類完成的案子 Excel / CSV（作為比對資料庫），系統會自動對應欄位並建立向量索引。
+            上傳已分類完成的案子 Excel / CSV（作為比對資料庫），系統會先秒速寫入文字，再於背景建立向量並顯示即時進度。
           </p>
         </div>
         <div className="row">
           <a href={api.templateUrl} className="btn">
             下載 SA 範本
           </a>
+          {missingEmbeddings > 0 && (
+            <button
+              id="rebuild-missing-btn"
+              type="button"
+              className="btn btn-primary"
+              disabled={submitting || jobRunning}
+              onClick={() => void handleRebuild(true)}
+            >
+              補算缺漏向量（{missingEmbeddings} 筆）
+            </button>
+          )}
           <button
             type="button"
             className="btn"
-            disabled={rebuilding}
-            onClick={() => void handleRebuild()}
+            disabled={submitting || jobRunning}
+            onClick={() => void handleRebuild(false)}
           >
-            {rebuilding ? '重建中...' : '重建全部向量索引'}
+            {jobRunning && activeJob?.job_type === 'rebuild' ? '重建中...' : '重建全部向量索引'}
           </button>
         </div>
       </div>
+
+      {activeJob && (
+        <JobProgressCard
+          job={activeJob}
+          onCancel={jobRunning ? () => void handleCancelJob() : undefined}
+          cancelling={cancelling}
+          onDismiss={!jobRunning ? () => setActiveJob(null) : undefined}
+        />
+      )}
 
       {rebuildMsg && <div className="alert alert-success">{rebuildMsg}</div>}
       {error && <div className="alert alert-error">{error}</div>}
@@ -280,10 +391,14 @@ export function ImportPage({ filters, onImported }: ImportPageProps) {
                 id="commit-import-btn"
                 type="button"
                 className="btn btn-primary"
-                disabled={loading}
+                disabled={submitting || jobRunning}
                 onClick={() => void handleCommit()}
               >
-                {loading ? '匯入與建立索引中...' : '確認匯入至資料庫'}
+                {submitting
+                  ? '啟動匯入任務中...'
+                  : jobRunning
+                    ? '背景向量計算中...'
+                    : '確認匯入至資料庫'}
               </button>
             </div>
           </>

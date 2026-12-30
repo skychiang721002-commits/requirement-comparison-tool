@@ -1,9 +1,14 @@
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
 
+from app.core.config import get_settings
+from app.core.exceptions import JobCancelledError
 from app.db.models import Requirement
 from app.services.embedding.base import EmbeddingProvider
+from app.services.requirement_service import build_length_sorted_text_batches
 from app.services.retrieval.bm25 import BM25Scorer
 from app.services.retrieval.vector import cosine_similarities, decode_vector
 from app.services.text_normalizer import find_matched_terms
@@ -79,6 +84,10 @@ class HybridRetriever:
         min_score: float = 0.0,
         semantic_weight: float | None = None,
         lexical_weight: float | None = None,
+        *,
+        batch_size: int | None = None,
+        progress_callback: Callable[[int, int, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[list[list[ScoredMatch]], float, float]:
         w_sem, w_lex = self._resolve_weights(semantic_weight, lexical_weight)
         if not queries or not candidates:
@@ -92,8 +101,38 @@ class HybridRetriever:
             self._build_doc_matrix(candidates) if w_sem > 0.0 else (None, [])
         )
         query_vecs: np.ndarray | None = None
+        total_queries = len(queries)
         if doc_matrix is not None and valid_indices:
-            query_vecs = self.provider.embed_queries(queries)
+            eff_batch_size = max(1, batch_size or get_settings().embedding_batch_size)
+            groups: dict[str, list[int]] = {}
+            for idx, q in enumerate(queries):
+                groups.setdefault(q, []).append(idx)
+
+            if progress_callback is not None:
+                progress_callback(0, total_queries, "正在載入本地模型...")
+            _ = self.provider.dimension
+            if progress_callback is not None:
+                progress_callback(0, total_queries, "模型已載入，開始向量編碼...")
+
+            batches = build_length_sorted_text_batches(list(groups.keys()), eff_batch_size)
+            vec_by_query: dict[str, np.ndarray] = {}
+            done_count = 0
+
+            for chunk_queries in batches:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise JobCancelledError("Batch compare cancelled by user.")
+                chunk_vecs = self.provider.embed_queries(chunk_queries)
+                for q_text, vec in zip(chunk_queries, chunk_vecs, strict=True):
+                    vec_by_query[q_text] = vec
+                    done_count += len(groups[q_text])
+                if progress_callback is not None:
+                    progress_callback(
+                        done_count,
+                        total_queries,
+                        f"正在編碼客戶需求（{done_count} / {total_queries} 筆）",
+                    )
+
+            query_vecs = np.vstack([vec_by_query[q] for q in queries]).astype(np.float32)
         elif w_sem > 0.0 and w_lex == 0.0:
             # No stored vectors for active model: avoid dividing by zero, rely on empty scores
             return [[] for _ in queries], w_sem, w_lex
@@ -106,6 +145,8 @@ class HybridRetriever:
         n_docs = len(candidates)
 
         for q_idx, query in enumerate(queries):
+            if q_idx % 50 == 0 and cancel_event is not None and cancel_event.is_set():
+                raise JobCancelledError("Batch compare cancelled by user.")
             lex_scores = bm25.score(query)
             sem_scores = np.zeros(n_docs, dtype=np.float32)
 
@@ -137,5 +178,15 @@ class HybridRetriever:
                 if len(matches) >= top_k:
                     break
             all_results.append(matches)
+            if (
+                progress_callback is not None
+                and doc_matrix is None
+                and ((q_idx + 1) % 50 == 0 or q_idx + 1 == total_queries)
+            ):
+                progress_callback(
+                    q_idx + 1,
+                    total_queries,
+                    f"正在進行 BM25 比對（{q_idx + 1} / {total_queries} 筆）",
+                )
 
         return all_results, round(effective_w_sem, 4), round(effective_w_lex, 4)

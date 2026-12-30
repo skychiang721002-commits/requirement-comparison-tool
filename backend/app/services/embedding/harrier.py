@@ -40,11 +40,17 @@ class SentenceTransformerProvider(EmbeddingProvider):
         ),
         device: str = "auto",
         local_files_only: bool = False,
+        batch_size: int = 8,
+        max_seq_length: int = 512,
+        cpu_threads: int = 0,
     ) -> None:
         self.model_name = model_name
         self.query_instruction = query_instruction.strip()
         self.device = device
         self.local_files_only = local_files_only
+        self.batch_size = max(1, batch_size)
+        self.max_seq_length = max(0, max_seq_length)
+        self.cpu_threads = max(0, cpu_threads)
         self._model = None
         self._dim: int | None = None
 
@@ -72,9 +78,19 @@ class SentenceTransformerProvider(EmbeddingProvider):
                 '`pip install -e ".[embedding]"` (or set EMBEDDING_PROVIDER=mock for tests).'
             ) from exc
 
+        if self.cpu_threads > 0:
+            try:
+                import torch
+
+                torch.set_num_threads(self.cpu_threads)
+            except ImportError:
+                pass
+
         if self.device and self.device != "auto":
             kwargs["device"] = self.device
         self._model = SentenceTransformer(self.model_name, **kwargs)
+        if self.max_seq_length > 0:
+            self._model.max_seq_length = self.max_seq_length
         self._dim = int(self._model.get_sentence_embedding_dimension())
         return self._model
 
@@ -103,6 +119,7 @@ class SentenceTransformerProvider(EmbeddingProvider):
             return np.zeros((0, self.dimension), dtype=np.float32)
         vectors = model.encode(
             texts,
+            batch_size=self.batch_size,
             normalize_embeddings=True,
             convert_to_numpy=True,
             show_progress_bar=False,

@@ -59,11 +59,27 @@ powershell -ExecutionPolicy Bypass -File scripts\portable_win64\build_portable_w
 
 ---
 
-## 資料備份與版本升級
+## 資料備份與快速升級（免重抓 2 GB）
 
-- **資料位置**：所有歷史需求、分類結果、Q&A 紀錄與向量索引皆存於 `backend\data\requirements.db`。
+- **資料位置**：所有歷史需求、分類結果、Q&A 紀錄與向量索引皆存於 `backend\data\requirements.db`（已啟用 SQLite WAL 模式）。
 - **備份**：定期複製該 `.db` 檔案即可完成全量備份。
-- **升級**：解壓縮新版可攜包後，將舊版的 `backend\data\requirements.db` 覆蓋進新版相同位置，重新雙擊 `start_offline.bat` 即可自動執行 Alembic 遷移並保留全部資料。
+- **快速更新程式碼（約 30 秒，保留 `python\`、`models\` 與 `backend\data\`）**：
+  下載新版程式碼 ZIP 並解壓後，執行：
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File scripts\portable_win64\update_portable_code.ps1 -BundleDir "你的可攜版資料夾路徑"
+  ```
+  若可攜版資料夾已搬到離線電腦，只要把更新後的 `backend\app\`、`frontend_dist\` 與 `.bat` 檔案覆蓋到離線電腦相同位置即可（**不會影響資料庫與模型**）。
+
+---
+
+## CPU 效能與進度條說明
+
+- 匯入歷史 SA、重建索引與批次 Excel 比對均為**背景非同步任務**：介面會顯示即時進度條、已完成筆數、耗時、預估剩餘時間（ETA）與**「中止任務」**按鈕；CMD 視窗也會同步印出進度。
+- 向量計算會自動進行**文字去重 + 依長度排序動態分批 + 每批立即寫入 SQLite**，大幅降低 CPU padding 浪費；即使中途中止，已完成的向量也會保留，下次可點擊**「補算缺漏向量」**繼續。
+- 批次比對完成後會快取結果，點擊**「立即匯出 Excel 報告」**無需重新計算。
+- `backend\.env` 預設 CPU 最佳化參數（可視電腦記憶體調整）：
+  - `EMBEDDING_BATCH_SIZE=8`
+  - `EMBEDDING_MAX_SEQ_LENGTH=512`
 
 ---
 

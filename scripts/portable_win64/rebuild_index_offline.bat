@@ -20,6 +20,6 @@ if not exist "%PYTHON_EXE%" (
 
 cd /d "%BACKEND_DIR%"
 echo Rebuilding embeddings for all requirements using local model...
-"%PYTHON_EXE%" -c "from app.core.config import get_settings; from app.db.session import SessionLocal; from app.services.embedding.factory import get_embedding_provider; from app.services.requirement_service import rebuild_all_embeddings; s = get_settings(); p = get_embedding_provider(s); db = SessionLocal(); n = rebuild_all_embeddings(db, p); db.close(); print(f'Done! Rebuilt {n} embeddings using {p.model_name}.')"
+"%PYTHON_EXE%" -c "from app.core.config import get_settings; from app.db.session import SessionLocal; from app.services.embedding.factory import get_embedding_provider; from app.services.requirement_service import rebuild_all_embeddings; s = get_settings(); p = get_embedding_provider(s); db = SessionLocal(); n = rebuild_all_embeddings(db, p, commit_per_batch=True, progress_callback=lambda d, t, m: print(f'[{d}/{t}] progress', flush=True)); db.close(); print(f'Done! Rebuilt {n} embeddings using {p.model_name}.')"
 echo.
 pause
