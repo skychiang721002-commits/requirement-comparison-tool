@@ -1,6 +1,8 @@
 import csv
 import io
 import json
+import threading
+from collections.abc import Callable
 from typing import Any
 
 from openpyxl import Workbook, load_workbook
@@ -186,17 +188,16 @@ def _get_mapped(row: dict[str, str], mapping: dict[str, str | None], field: str)
     return val or None
 
 
-def commit_sa_import(
+def stage_sa_import_rows(
     db: Session,
     content: bytes,
     filename: str,
     source_project: str,
-    provider: EmbeddingProvider,
     sheet_name: str | None = None,
     column_mapping_json: str | None = None,
     skip_headings: bool = True,
     replace_project: bool = False,
-) -> ImportCommitResponse:
+) -> tuple[ImportBatch, list[int], int, list[str]]:
     _, selected, headers, rows = _parse_tabular(content, filename, sheet_name)
     auto_map = detect_column_mapping(headers)
     if column_mapping_json:
@@ -235,9 +236,7 @@ def commit_sa_import(
             skipped_count += 1
             continue
 
-        extras = {
-            k: v for k, v in row.items() if k not in mapped_cols and v != ""
-        }
+        extras = {k: v for k, v in row.items() if k not in mapped_cols and v != ""}
         req = Requirement(
             source_project=source_project,
             source_row_id=_get_mapped(row, mapping, "source_row_id"),
@@ -266,18 +265,6 @@ def commit_sa_import(
         created_reqs.append(req)
 
     db.flush()
-
-    embedded_count = 0
-    embedding_model = provider.model_name
-    if created_reqs:
-        try:
-            embedded_count = upsert_embedding_for_requirements(db, created_reqs, provider)
-        except RuntimeError as exc:
-            warnings.append(
-                f"Requirements were imported without embeddings ({exc}). "
-                "Run /api/v1/index/rebuild after installing embedding extras."
-            )
-
     batch = ImportBatch(
         filename=filename,
         source_project=source_project,
@@ -289,15 +276,58 @@ def commit_sa_import(
     db.add(batch)
     db.commit()
     db.refresh(batch)
+    return batch, [req.id for req in created_reqs], qa_created_count, warnings
+
+
+def commit_sa_import(
+    db: Session,
+    content: bytes,
+    filename: str,
+    source_project: str,
+    provider: EmbeddingProvider,
+    sheet_name: str | None = None,
+    column_mapping_json: str | None = None,
+    skip_headings: bool = True,
+    replace_project: bool = False,
+) -> ImportCommitResponse:
+    batch, created_req_ids, qa_created_count, warnings = stage_sa_import_rows(
+        db=db,
+        content=content,
+        filename=filename,
+        source_project=source_project,
+        sheet_name=sheet_name,
+        column_mapping_json=column_mapping_json,
+        skip_headings=skip_headings,
+        replace_project=replace_project,
+    )
+
+    embedded_count = 0
+    embedding_model = provider.model_name
+    if created_req_ids:
+        reqs = list(
+            db.scalars(
+                select(Requirement)
+                .where(Requirement.id.in_(created_req_ids))
+                .order_by(Requirement.id)
+            ).all()
+        )
+        try:
+            embedded_count = upsert_embedding_for_requirements(db, reqs, provider)
+            db.commit()
+        except RuntimeError as exc:
+            warnings.append(
+                f"Requirements were imported without embeddings ({exc}). "
+                "Run /api/v1/index/rebuild after installing embedding extras."
+            )
 
     return ImportCommitResponse(
         batch_id=batch.id,
         filename=filename,
         source_project=source_project,
-        sheet_name=selected,
-        total_rows=len(rows),
-        imported_count=len(created_reqs),
-        skipped_count=skipped_count,
+        sheet_name=batch.sheet_name or "",
+        total_rows=batch.total_rows,
+        imported_count=batch.imported_count,
+        skipped_count=batch.skipped_count,
         qa_created_count=qa_created_count,
         embedded_count=embedded_count,
         embedding_model=embedding_model,
@@ -364,6 +394,36 @@ def generate_sa_template_xlsx() -> bytes:
     return buffer.getvalue()
 
 
+def validate_batch_compare_file(
+    content: bytes,
+    filename: str,
+    *,
+    sheet_name: str | None = None,
+    content_col: str | None = None,
+    type_col: str | None = None,
+    skip_headings: bool = True,
+) -> int:
+    """Validate uploaded batch compare sheet and return estimated comparable row count."""
+    _, _, headers, rows = _parse_tabular(content, filename, sheet_name)
+    auto_map = detect_column_mapping(headers)
+    resolved_content = content_col or auto_map.get("content")
+    if not resolved_content or resolved_content not in headers:
+        raise ValueError(
+            "Unable to locate requirement text column (e.g. 'Specification Analysis')."
+        )
+    resolved_type = type_col if type_col in headers else auto_map.get("object_type")
+    count = 0
+    for row in rows:
+        text = row.get(resolved_content, "").strip()
+        obj_type = row.get(resolved_type, "").strip() or None if resolved_type else None
+        if not text:
+            continue
+        if skip_headings and _is_heading_row(obj_type):
+            continue
+        count += 1
+    return count
+
+
 def run_batch_compare(
     db: Session,
     content: bytes,
@@ -382,6 +442,8 @@ def run_batch_compare(
     semantic_weight: float | None = None,
     lexical_weight: float | None = None,
     filters: CompareFilters | None = None,
+    progress_callback: Callable[[int, int, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> BatchCompareResponse:
     _, selected, headers, rows = _parse_tabular(content, filename, sheet_name)
     auto_map = detect_column_mapping(headers)
@@ -424,6 +486,8 @@ def run_batch_compare(
         min_score=min_score,
         semantic_weight=semantic_weight,
         lexical_weight=lexical_weight,
+        progress_callback=progress_callback,
+        cancel_event=cancel_event,
     )
 
     result_rows: list[BatchCompareRow] = []

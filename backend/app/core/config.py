@@ -25,6 +25,9 @@ class Settings(BaseSettings):
         "with relevant classification and Q&A records."
     )
     embedding_device: str = "auto"
+    embedding_batch_size: int = 8
+    embedding_max_seq_length: int = 512
+    embedding_cpu_threads: int = 0
     embedding_mock_dim: int = 128
 
     hybrid_semantic_weight: float = 0.65

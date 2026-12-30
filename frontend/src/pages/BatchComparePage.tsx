@@ -1,11 +1,13 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api/client'
 import { FileDropzone } from '../components/FileDropzone'
+import { JobProgressCard } from '../components/JobProgressCard'
 import { MatchCard } from '../components/MatchCard'
 import type {
   BatchCompareResponse,
   FilterOptionsResponse,
   ImportPreviewResponse,
+  JobStatusResponse,
 } from '../types/api'
 
 interface BatchComparePageProps {
@@ -14,6 +16,10 @@ interface BatchComparePageProps {
 }
 
 type ConfidenceFilter = 'all' | 'high' | 'review'
+
+function isJobActive(job: JobStatusResponse | null): boolean {
+  return job !== null && (job.status === 'queued' || job.status === 'running')
+}
 
 export function BatchComparePage({ filters, defaultSemanticWeight }: BatchComparePageProps) {
   const [file, setFile] = useState<File | null>(null)
@@ -28,13 +34,110 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
   const [sourceProject, setSourceProject] = useState('')
   const [categorySa, setCategorySa] = useState('')
 
-  const [loading, setLoading] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
   const [exporting, setExporting] = useState(false)
+  const [activeJob, setActiveJob] = useState<JobStatusResponse | null>(null)
+  const [completedJobId, setCompletedJobId] = useState<string | null>(null)
+  const [paramsChanged, setParamsChanged] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<BatchCompareResponse | null>(null)
   const [selectedRowNumber, setSelectedRowNumber] = useState<number | null>(null)
   const [confidenceFilter, setConfidenceFilter] = useState<ConfidenceFilter>('all')
   const [searchTerm, setSearchTerm] = useState('')
+
+  const pendingAutoExportRef = useRef(false)
+  const handledJobIdsRef = useRef<Set<string>>(new Set())
+  const jobRunning = isJobActive(activeJob)
+
+  function downloadBlob(blob: Blob, filename: string) {
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    link.click()
+    URL.revokeObjectURL(url)
+  }
+
+  async function downloadFromJob(jobId: string) {
+    setExporting(true)
+    try {
+      const { blob, filename } = await api.exportJobExcel(jobId)
+      downloadBlob(blob, filename)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '匯出失敗')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  useEffect(() => {
+    // Reattach to any active batch compare job after a browser refresh.
+    void api
+      .listJobs()
+      .then((jobs) => {
+        const ongoing = jobs.find(
+          (j) =>
+            j.job_type === 'batch_compare' && (j.status === 'queued' || j.status === 'running'),
+        )
+        if (ongoing) {
+          setActiveJob(ongoing)
+        }
+      })
+      .catch(() => {
+        // ignore startup failure
+      })
+  }, [])
+
+  useEffect(() => {
+    if (!activeJob || !isJobActive(activeJob)) {
+      return
+    }
+    const jobId = activeJob.job_id
+    let cancelled = false
+
+    const poll = async () => {
+      try {
+        const updated = await api.getJob(jobId)
+        if (cancelled) return
+        setActiveJob(updated)
+        if (!isJobActive(updated) && !handledJobIdsRef.current.has(updated.job_id)) {
+          handledJobIdsRef.current.add(updated.job_id)
+          setCancelling(false)
+          if (updated.status === 'failed') {
+            pendingAutoExportRef.current = false
+            setError(updated.error || updated.message || '批次比對失敗')
+          } else if (updated.status === 'cancelled') {
+            pendingAutoExportRef.current = false
+          } else if (updated.status === 'completed' && updated.result) {
+            const data = updated.result as unknown as BatchCompareResponse
+            setResult(data)
+            setSelectedRowNumber(data.rows[0]?.row_number ?? null)
+            setConfidenceFilter('all')
+            setSearchTerm('')
+            setCompletedJobId(updated.job_id)
+            setParamsChanged(false)
+            if (pendingAutoExportRef.current) {
+              pendingAutoExportRef.current = false
+              void downloadFromJob(updated.job_id)
+            }
+          }
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : '查詢比對進度失敗')
+        }
+      }
+    }
+
+    const timer = window.setInterval(() => {
+      void poll()
+    }, 750)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [activeJob])
 
   async function inspectFile(targetFile: File, targetSheet?: string) {
     setError(null)
@@ -54,6 +157,8 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
     setFile(selected)
     setResult(null)
     setSelectedRowNumber(null)
+    setCompletedJobId(null)
+    setParamsChanged(true)
     if (selected) {
       void inspectFile(selected)
     } else {
@@ -79,36 +184,48 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
   }
 
   async function handleRun() {
-    setLoading(true)
+    setSubmitting(true)
     setError(null)
+    pendingAutoExportRef.current = false
     try {
-      const data = await api.compareBatch(buildFormData())
-      setResult(data)
-      setSelectedRowNumber(data.rows[0]?.row_number ?? null)
-      setConfidenceFilter('all')
-      setSearchTerm('')
+      const job = await api.compareBatchAsync(buildFormData())
+      setActiveJob(job)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '批次比對失敗')
+      setError(err instanceof Error ? err.message : '批次比對啟動失敗')
     } finally {
-      setLoading(false)
+      setSubmitting(false)
     }
   }
 
   async function handleExport() {
-    setExporting(true)
     setError(null)
+    if (completedJobId && !paramsChanged) {
+      await downloadFromJob(completedJobId)
+      return
+    }
+    setSubmitting(true)
+    pendingAutoExportRef.current = true
     try {
-      const { blob, filename } = await api.exportBatchExcel(buildFormData())
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = filename
-      link.click()
-      URL.revokeObjectURL(url)
+      const job = await api.compareBatchAsync(buildFormData())
+      setActiveJob(job)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '匯出失敗')
+      pendingAutoExportRef.current = false
+      setError(err instanceof Error ? err.message : '匯出啟動失敗')
     } finally {
-      setExporting(false)
+      setSubmitting(false)
+    }
+  }
+
+  async function handleCancelJob() {
+    if (!activeJob) return
+    setCancelling(true)
+    pendingAutoExportRef.current = false
+    try {
+      const updated = await api.cancelJob(activeJob.job_id)
+      setActiveJob(updated)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '中止任務失敗')
+      setCancelling(false)
     }
   }
 
@@ -148,10 +265,19 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
           <h2>批次 Excel 比對</h2>
           <p>
             上傳新客戶需求 Excel / CSV（例如含 A_CustomerObjectID、Specification Analysis、A_ObjectType），
-            一鍵比對全表並匯出三頁籤 `.xlsx` 報告。
+            一鍵比對全表並可直接匯出三頁籤 `.xlsx` 報告（不需重算）。
           </p>
         </div>
       </div>
+
+      {activeJob && (
+        <JobProgressCard
+          job={activeJob}
+          onCancel={jobRunning ? () => void handleCancelJob() : undefined}
+          cancelling={cancelling}
+          onDismiss={!jobRunning ? () => setActiveJob(null) : undefined}
+        />
+      )}
 
       <div className="panel stack">
         <FileDropzone
@@ -173,6 +299,7 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                   onChange={(e) => {
                     const next = e.target.value
                     setSheetName(next)
+                    setParamsChanged(true)
                     if (file) void inspectFile(file, next)
                   }}
                 >
@@ -189,7 +316,10 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                   id="batch-content-col"
                   className="select"
                   value={contentCol}
-                  onChange={(e) => setContentCol(e.target.value)}
+                  onChange={(e) => {
+                    setContentCol(e.target.value)
+                    setParamsChanged(true)
+                  }}
                 >
                   {preview.headers.map((h) => (
                     <option key={h} value={h}>
@@ -204,7 +334,10 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                   id="batch-id-col"
                   className="select"
                   value={idCol}
-                  onChange={(e) => setIdCol(e.target.value)}
+                  onChange={(e) => {
+                    setIdCol(e.target.value)
+                    setParamsChanged(true)
+                  }}
                 >
                   <option value="">（無）</option>
                   {preview.headers.map((h) => (
@@ -223,7 +356,10 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                   id="batch-type-col"
                   className="select"
                   value={typeCol}
-                  onChange={(e) => setTypeCol(e.target.value)}
+                  onChange={(e) => {
+                    setTypeCol(e.target.value)
+                    setParamsChanged(true)
+                  }}
                 >
                   <option value="">（無）</option>
                   {preview.headers.map((h) => (
@@ -239,7 +375,10 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                   id="batch-project-filter"
                   className="select"
                   value={sourceProject}
-                  onChange={(e) => setSourceProject(e.target.value)}
+                  onChange={(e) => {
+                    setSourceProject(e.target.value)
+                    setParamsChanged(true)
+                  }}
                 >
                   <option value="">全部</option>
                   {filters.source_projects.map((p) => (
@@ -255,7 +394,10 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                   id="batch-cat-filter"
                   className="select"
                   value={categorySa}
-                  onChange={(e) => setCategorySa(e.target.value)}
+                  onChange={(e) => {
+                    setCategorySa(e.target.value)
+                    setParamsChanged(true)
+                  }}
                 >
                   <option value="">全部</option>
                   {filters.categories_sa.map((c) => (
@@ -273,7 +415,10 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                   <input
                     type="checkbox"
                     checked={skipHeadings}
-                    onChange={(e) => setSkipHeadings(e.target.checked)}
+                    onChange={(e) => {
+                      setSkipHeadings(e.target.checked)
+                      setParamsChanged(true)
+                    }}
                   />
                   自動略過 Heading 列（並保留章節標題上下文）
                 </label>
@@ -286,7 +431,10 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                     className="input"
                     style={{ width: 68 }}
                     value={topK}
-                    onChange={(e) => setTopK(Math.max(1, Math.min(10, Number(e.target.value) || 3)))}
+                    onChange={(e) => {
+                      setTopK(Math.max(1, Math.min(10, Number(e.target.value) || 3)))
+                      setParamsChanged(true)
+                    }}
                   />
                 </div>
                 <div className="row" style={{ gap: 6 }}>
@@ -299,7 +447,10 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                     max={1}
                     step={0.05}
                     value={semanticWeight}
-                    onChange={(e) => setSemanticWeight(Number(e.target.value))}
+                    onChange={(e) => {
+                      setSemanticWeight(Number(e.target.value))
+                      setParamsChanged(true)
+                    }}
                   />
                 </div>
               </div>
@@ -309,19 +460,23 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                   id="batch-run-btn"
                   type="button"
                   className="btn btn-primary"
-                  disabled={loading}
+                  disabled={submitting || jobRunning}
                   onClick={() => void handleRun()}
                 >
-                  {loading ? '批次比對中...' : `執行批次比對（共 ${preview.total_rows} 列）`}
+                  {jobRunning ? '批次比對中...' : `執行批次比對（共 ${preview.total_rows} 列）`}
                 </button>
                 <button
                   id="batch-export-btn"
                   type="button"
                   className="btn"
-                  disabled={exporting}
+                  disabled={submitting || jobRunning || exporting}
                   onClick={() => void handleExport()}
                 >
-                  {exporting ? '產生報告中...' : '匯出 Excel 報告'}
+                  {exporting
+                    ? '產生報告中...'
+                    : completedJobId && !paramsChanged
+                      ? '立即匯出 Excel 報告'
+                      : '比對並匯出 Excel 報告'}
                 </button>
               </div>
             </div>

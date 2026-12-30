@@ -15,11 +15,19 @@
   全程離線推論，資料不會離開這台電腦。
 - 第一次比對或匯入大量需求時，模型載入記憶體約需數秒鐘，屬正常現象。
 
+- 匯入與批次比對皆於背景執行並顯示即時進度條、預估剩餘時間與中止按鈕；
+  若中途關閉或中止，已算好的向量會自動保留，可點擊「補算缺漏向量」繼續。
+
 【資料備份與搬移】
 - 所有歷史 SA 需求、分類、Q&A 與向量索引皆儲存在：
   backend\data\requirements.db
 - 只要定期複製備份這個檔案，即可完整保存所有資料。
-- 日後升級新版本程式時，保留原本的 backend\data\requirements.db 覆蓋過去即可。
+- 日後升級新版本程式時，只需覆蓋 backend\app\ 與 frontend_dist\
+  （或使用 update_portable_code.ps1），即可保留 python\、models\ 與 backend\data\。
+
+【效能微調（backend\.env）】
+- EMBEDDING_BATCH_SIZE=8       （CPU 小批次計算，預設 8）
+- EMBEDDING_MAX_SEQ_LENGTH=512 （避免極長表格造成 CPU 計算暴增，預設 512）
 
 【常見問題】
 Q1. 出現缺少 DLL（如 MSVCP140.dll / VCRUNTIME140.dll）？

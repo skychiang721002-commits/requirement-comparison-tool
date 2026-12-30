@@ -159,3 +159,25 @@ export interface RebuildIndexResponse {
   embedding_model: string
   dimension: number
 }
+
+export type JobType = 'import' | 'rebuild' | 'batch_compare'
+export type JobState = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
+
+export interface JobStatusResponse {
+  job_id: string
+  job_type: JobType
+  status: JobState
+  title: string
+  phase: string
+  message: string
+  processed: number
+  total: number
+  percent: number
+  elapsed_sec: number
+  eta_sec: number | null
+  created_at: string
+  updated_at: string
+  can_export: boolean
+  result: Record<string, unknown> | null
+  error: string | null
+}

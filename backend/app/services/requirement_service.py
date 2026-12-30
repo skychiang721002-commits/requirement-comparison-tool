@@ -1,6 +1,10 @@
+import threading
+from collections.abc import Callable
+
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.config import get_settings
 from app.db.models import QAItem, Requirement, RequirementEmbedding
 from app.schemas.compare import CompareFilters
 from app.schemas.requirement import (
@@ -122,37 +126,91 @@ def get_requirement(db: Session, requirement_id: int) -> Requirement | None:
     return db.scalar(stmt)
 
 
+def build_length_sorted_text_batches(
+    texts: list[str],
+    max_batch_size: int,
+    max_batch_chars: int = 6000,
+) -> list[list[str]]:
+    """Deduplicate exact texts, sort by ascending length, and pack into bounded batches."""
+    if not texts:
+        return []
+    eff_size = max(1, max_batch_size)
+    unique_sorted = sorted(dict.fromkeys(texts), key=len)
+    batches: list[list[str]] = []
+    current: list[str] = []
+    current_chars = 0
+    for text in unique_sorted:
+        text_len = len(text)
+        if current and (len(current) >= eff_size or current_chars + text_len > max_batch_chars):
+            batches.append(current)
+            current = []
+            current_chars = 0
+        current.append(text)
+        current_chars += text_len
+    if current:
+        batches.append(current)
+    return batches
+
+
 def upsert_embedding_for_requirements(
     db: Session,
     requirements: list[Requirement],
     provider: EmbeddingProvider,
-    batch_size: int = 64,
+    batch_size: int | None = None,
+    *,
+    commit_per_batch: bool = False,
+    progress_callback: Callable[[int, int, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> int:
     if not requirements:
         return 0
-    texts = [req.normalized_content or req.content for req in requirements]
+    eff_batch_size = max(1, batch_size or get_settings().embedding_batch_size)
+    total = len(requirements)
+    groups: dict[str, list[Requirement]] = {}
+    for req in requirements:
+        text = req.normalized_content or req.content
+        groups.setdefault(text, []).append(req)
+
+    if progress_callback is not None:
+        progress_callback(0, total, "正在載入本地模型...")
+    _ = provider.dimension
+    if progress_callback is not None:
+        progress_callback(0, total, "模型已載入，開始計算向量索引...")
+
+    batches = build_length_sorted_text_batches(list(groups.keys()), eff_batch_size)
     count = 0
-    for start in range(0, len(requirements), batch_size):
-        chunk_reqs = requirements[start : start + batch_size]
-        chunk_texts = texts[start : start + batch_size]
+    for chunk_texts in batches:
+        if cancel_event is not None and cancel_event.is_set():
+            break
         vectors = provider.embed_documents(chunk_texts)
-        for req, vec in zip(chunk_reqs, vectors, strict=True):
-            existing = db.get(RequirementEmbedding, req.id)
-            if existing is None:
-                db.add(
-                    RequirementEmbedding(
-                        requirement_id=req.id,
-                        model_name=provider.model_name,
-                        dimension=int(vec.shape[0]),
-                        vector_bytes=encode_vector(vec),
+        for text, vec in zip(chunk_texts, vectors, strict=True):
+            encoded = encode_vector(vec)
+            dim = int(vec.shape[0])
+            for req in groups[text]:
+                existing = db.get(RequirementEmbedding, req.id)
+                if existing is None:
+                    db.add(
+                        RequirementEmbedding(
+                            requirement_id=req.id,
+                            model_name=provider.model_name,
+                            dimension=dim,
+                            vector_bytes=encoded,
+                        )
                     )
-                )
-            else:
-                existing.model_name = provider.model_name
-                existing.dimension = int(vec.shape[0])
-                existing.vector_bytes = encode_vector(vec)
-            count += 1
-    db.flush()
+                else:
+                    existing.model_name = provider.model_name
+                    existing.dimension = dim
+                    existing.vector_bytes = encoded
+                count += 1
+        if commit_per_batch:
+            db.commit()
+        else:
+            db.flush()
+        if progress_callback is not None:
+            progress_callback(count, total, f"正在計算向量索引（{count} / {total} 筆）")
+
+    if not commit_per_batch:
+        db.flush()
     return count
 
 
@@ -266,13 +324,58 @@ def get_filter_options(db: Session) -> FilterOptionsResponse:
     )
 
 
-def rebuild_all_embeddings(db: Session, provider: EmbeddingProvider) -> int:
-    reqs = list(db.scalars(select(Requirement).order_by(Requirement.id)).all())
+def count_requirements_for_rebuild(
+    db: Session, model_name: str, *, missing_only: bool = False
+) -> int:
+    stmt = select(func.count(Requirement.id))
+    if missing_only:
+        stmt = stmt.outerjoin(
+            RequirementEmbedding, RequirementEmbedding.requirement_id == Requirement.id
+        ).where(
+            or_(
+                RequirementEmbedding.requirement_id.is_(None),
+                RequirementEmbedding.model_name != model_name,
+            )
+        )
+    return int(db.scalar(stmt) or 0)
+
+
+def rebuild_all_embeddings(
+    db: Session,
+    provider: EmbeddingProvider,
+    *,
+    missing_only: bool = False,
+    batch_size: int | None = None,
+    commit_per_batch: bool = True,
+    progress_callback: Callable[[int, int, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> int:
+    stmt = select(Requirement).order_by(Requirement.id)
+    if missing_only:
+        stmt = stmt.outerjoin(
+            RequirementEmbedding, RequirementEmbedding.requirement_id == Requirement.id
+        ).where(
+            or_(
+                RequirementEmbedding.requirement_id.is_(None),
+                RequirementEmbedding.model_name != provider.model_name,
+            )
+        )
+    reqs = list(db.scalars(stmt).all())
     if not reqs:
         return 0
     for req in reqs:
         if not req.normalized_content:
             req.normalized_content = normalize_for_indexing(req.content)
-    count = upsert_embedding_for_requirements(db, reqs, provider)
-    db.commit()
+    db.flush()
+    count = upsert_embedding_for_requirements(
+        db,
+        reqs,
+        provider,
+        batch_size=batch_size,
+        commit_per_batch=commit_per_batch,
+        progress_callback=progress_callback,
+        cancel_event=cancel_event,
+    )
+    if commit_per_batch:
+        db.commit()
     return count

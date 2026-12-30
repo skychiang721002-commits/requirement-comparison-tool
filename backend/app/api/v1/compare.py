@@ -3,7 +3,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings, get_settings
 from app.db.session import get_db
@@ -14,8 +14,14 @@ from app.schemas.compare import (
     CompareResponse,
     MatchItem,
 )
+from app.schemas.jobs import JobStatusResponse
 from app.services.embedding.factory import get_embedding_provider
-from app.services.excel_service import export_batch_compare_xlsx, run_batch_compare
+from app.services.excel_service import (
+    export_batch_compare_xlsx,
+    run_batch_compare,
+    validate_batch_compare_file,
+)
+from app.services.job_manager import JobContext, job_manager
 from app.services.requirement_service import load_candidates, serialize_requirement
 from app.services.retrieval.hybrid import HybridRetriever
 from app.services.text_normalizer import normalize_for_indexing
@@ -152,6 +158,100 @@ async def compare_batch_endpoint(
         category_sa,
         db,
         settings,
+    )
+
+
+@router.post("/batch-async", response_model=JobStatusResponse)
+async def compare_batch_async_endpoint(
+    file: UploadFile = File(...),
+    sheet_name: str | None = Form(default=None),
+    content_col: str | None = Form(default=None),
+    id_col: str | None = Form(default=None),
+    type_col: str | None = Form(default=None),
+    skip_headings: bool = Form(default=True),
+    top_k: int = Form(default=3, ge=1, le=20),
+    min_score: float = Form(default=0.0, ge=0.0, le=1.0),
+    semantic_weight: float | None = Form(default=None, ge=0.0, le=1.0),
+    lexical_weight: float | None = Form(default=None, ge=0.0, le=1.0),
+    source_project: str | None = Form(default=None),
+    category_sa: str | None = Form(default=None),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> JobStatusResponse:
+    raw = await file.read()
+    filename = file.filename or "requirements.xlsx"
+    try:
+        estimated_rows = validate_batch_compare_file(
+            raw,
+            filename,
+            sheet_name=sheet_name or None,
+            content_col=content_col or None,
+            type_col=type_col or None,
+            skip_headings=skip_headings,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    provider = get_embedding_provider(settings)
+    filters = CompareFilters(
+        source_project=source_project or None,
+        category_sa=category_sa or None,
+    )
+    worker_session_factory = sessionmaker(
+        bind=db.get_bind(),
+        autocommit=False,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+    base_name = filename.rsplit(".", 1)[0]
+    download_name = f"{base_name}_compared.xlsx"
+
+    def _worker(ctx: JobContext) -> tuple[dict[str, object], str]:
+        worker_db = worker_session_factory()
+        try:
+            def _progress(done: int, target_total: int, msg: str) -> None:
+                start_timer = msg.startswith("模型已載入")
+                phase = "loading_model" if msg.startswith("正在載入") else "comparing"
+                ctx.update(
+                    done,
+                    target_total,
+                    msg,
+                    phase=phase,
+                    start_work_timer=start_timer,
+                )
+
+            result = run_batch_compare(
+                db=worker_db,
+                content=raw,
+                filename=filename,
+                provider=provider,
+                default_semantic_weight=settings.hybrid_semantic_weight,
+                default_lexical_weight=settings.hybrid_lexical_weight,
+                sheet_name=sheet_name or None,
+                content_col=content_col or None,
+                id_col=id_col or None,
+                type_col=type_col or None,
+                skip_headings=skip_headings,
+                top_k=top_k,
+                min_score=min_score,
+                semantic_weight=semantic_weight,
+                lexical_weight=lexical_weight,
+                filters=filters,
+                progress_callback=_progress,
+                cancel_event=ctx.cancel_event,
+            )
+        finally:
+            worker_db.close()
+
+        ctx.set_export(result, download_name)
+        final_msg = f"批次比對完成：共比對 {result.compared_rows} 筆需求，可直接匯出 Excel 報告。"
+        return result.model_dump(mode="json"), final_msg
+
+    return job_manager.submit(
+        job_type="batch_compare",
+        title=f"批次 Excel 比對：{filename}",
+        total=estimated_rows,
+        worker_fn=_worker,
     )
 
 

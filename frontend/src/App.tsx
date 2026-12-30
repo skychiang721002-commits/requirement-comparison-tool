@@ -98,6 +98,14 @@ export function App() {
                   </span>
                 )}
                 {health.requirement_count} 筆需求 · {health.qa_count} 則 Q&amp;A ·{' '}
+                {health.embedding_count < health.requirement_count && (
+                  <span
+                    className="badge badge-warning"
+                    style={{ marginRight: 6, padding: '1px 6px' }}
+                  >
+                    缺向量 {health.requirement_count - health.embedding_count}
+                  </span>
+                )}
                 <span className="mono">{health.embedding_model.split('/').pop()}</span>
               </span>
             ) : (
@@ -117,9 +125,9 @@ export function App() {
         {tab === 'library' && (
           <LibraryPage filters={filters} onDataChanged={() => void refreshMeta()} />
         )}
-        {tab === 'import' && (
-          <ImportPage filters={filters} onImported={() => void refreshMeta()} />
-        )}
+        <div style={{ display: tab === 'import' ? 'block' : 'none' }}>
+          <ImportPage filters={filters} health={health} onImported={() => void refreshMeta()} />
+        </div>
       </main>
     </div>
   )

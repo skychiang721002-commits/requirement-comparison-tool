@@ -28,11 +28,17 @@ def create_db_engine(database_url: str) -> Engine:
     engine = create_engine(database_url, connect_args=connect_args, pool_pre_ping=True)
 
     if is_sqlite:
+        url = make_url(database_url)
+        is_file_db = bool(url.database and url.database != ":memory:")
 
         @event.listens_for(engine, "connect")
         def _set_sqlite_pragma(dbapi_connection: Any, _connection_record: Any) -> None:
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA busy_timeout=30000")
+            if is_file_db:
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA synchronous=NORMAL")
             cursor.close()
 
     return engine
