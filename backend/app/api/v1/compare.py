@@ -59,6 +59,12 @@ def compare_single(
         MatchItem(
             rank=m.rank,
             score=m.score,
+            raw_score=m.raw_score,
+            spec_penalty=m.spec_penalty,
+            has_spec_diff=m.has_spec_diff,
+            spec_diff_summary=m.spec_diff_summary,
+            query_only_specs=m.query_only_specs,
+            doc_only_specs=m.doc_only_specs,
             semantic_score=m.semantic_score,
             lexical_score=m.lexical_score,
             matched_terms=m.matched_terms,

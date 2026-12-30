@@ -52,6 +52,12 @@ export interface FilterOptionsResponse {
 export interface MatchItem {
   rank: number
   score: number
+  raw_score?: number | null
+  spec_penalty?: number
+  has_spec_diff?: boolean
+  spec_diff_summary?: string | null
+  query_only_specs?: string[]
+  doc_only_specs?: string[]
   semantic_score: number
   lexical_score: number
   matched_terms: string[]

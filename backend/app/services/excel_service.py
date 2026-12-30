@@ -498,6 +498,12 @@ def run_batch_compare(
             MatchItem(
                 rank=m.rank,
                 score=m.score,
+                raw_score=m.raw_score,
+                spec_penalty=m.spec_penalty,
+                has_spec_diff=m.has_spec_diff,
+                spec_diff_summary=m.spec_diff_summary,
+                query_only_specs=m.query_only_specs,
+                doc_only_specs=m.doc_only_specs,
                 semantic_score=m.semantic_score,
                 lexical_score=m.lexical_score,
                 matched_terms=m.matched_terms,
@@ -680,14 +686,16 @@ def commit_qa_import(
     )
 
 
-def _match_level(score: float | None) -> tuple[str, str]:
+def _match_level(score: float | None, has_spec_diff: bool = False) -> tuple[str, str, str]:
     if score is None:
-        return "None", "F1F5F9"
+        return "None", "F1F5F9", "475569"
+    if has_spec_diff:
+        return "Spec Diff", "FFEDD5", "C2410C"
     if score >= 0.65:
-        return "High", "DCFCE7"
+        return "High", "DCFCE7", "047857"
     if score >= 0.40:
-        return "Medium", "FEF3C7"
-    return "Low", "F1F5F9"
+        return "Medium", "FEF3C7", "B45309"
+    return "Low", "F1F5F9", "475569"
 
 
 def _format_qa_text(qa_items: list[Any]) -> str:
@@ -708,6 +716,7 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
         "Section Heading",
         "Customer Requirement",
         "Match Level",
+        "Spec Diff Detail",
         "Top1 Score (%)",
         "Top1 Semantic (%)",
         "Top1 BM25 (%)",
@@ -744,6 +753,7 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
         cell.alignment = Alignment(vertical="center", wrap_text=True)
 
     high_count = 0
+    spec_diff_count = 0
     medium_count = 0
     low_count = 0
     none_count = 0
@@ -754,9 +764,14 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
         top3 = row.matches[2] if len(row.matches) > 2 else None
         req = top.requirement if top else None
 
-        level_label, level_color = _match_level(top.score if top else None)
+        level_label, level_color, level_text_color = _match_level(
+            top.score if top else None,
+            has_spec_diff=bool(top and top.has_spec_diff),
+        )
         if level_label == "High":
             high_count += 1
+        elif level_label == "Spec Diff":
+            spec_diff_count += 1
         elif level_label == "Medium":
             medium_count += 1
         elif level_label == "Low":
@@ -772,6 +787,7 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
                 row.section_heading or "",
                 row.query,
                 level_label,
+                (top.spec_diff_summary or "") if top and top.has_spec_diff else "",
                 round(top.score * 100, 1) if top else "",
                 round(top.semantic_score * 100, 1) if top else "",
                 round(top.lexical_score * 100, 1) if top else "",
@@ -805,14 +821,14 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
         level_cell.fill = PatternFill(
             start_color=level_color, end_color=level_color, fill_type="solid"
         )
-        level_cell.font = Font(bold=True)
+        level_cell.font = Font(bold=True, color=level_text_color)
 
         for c_idx in range(1, len(headers) + 1):
             ws.cell(row=row_idx, column=c_idx).alignment = wrap_top
 
     ws.freeze_panes = "A2"
     col_widths = [
-        10, 22, 16, 24, 44, 12, 13, 14, 12, 16, 20, 44, 34, 14, 16, 24, 16, 10,
+        10, 22, 16, 24, 44, 13, 30, 13, 14, 12, 16, 20, 44, 34, 14, 16, 24, 16, 10,
         20, 16, 22, 42, 13, 15, 20, 13, 15, 20,
     ]
     for i, w in enumerate(col_widths, start=1):
@@ -828,6 +844,7 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
         "Score (%)",
         "Semantic (%)",
         "BM25 (%)",
+        "Spec Diff",
         "Matched Project",
         "Matched ID",
         "A_Category_SA",
@@ -858,6 +875,7 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
                     round(match.score * 100, 1),
                     round(match.semantic_score * 100, 1),
                     round(match.lexical_score * 100, 1),
+                    (match.spec_diff_summary or "Spec Diff") if match.has_spec_diff else "",
                     m_req.source_project,
                     m_req.customer_object_id or m_req.source_row_id or "",
                     m_req.category_sa or "",
@@ -874,7 +892,7 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
             topk_row_idx += 1
 
     topk_ws.freeze_panes = "A2"
-    topk_widths = [10, 22, 42, 7, 11, 12, 11, 16, 20, 14, 16, 16, 44, 34, 22, 42]
+    topk_widths = [10, 22, 42, 7, 11, 12, 11, 28, 16, 20, 14, 16, 16, 44, 34, 22, 42]
     for i, w in enumerate(topk_widths, start=1):
         topk_ws.column_dimensions[get_column_letter(i)].width = w
 
@@ -893,6 +911,7 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
         ["Semantic Weight", result.semantic_weight],
         ["BM25 Weight", result.lexical_weight],
         ["High Matches (>=65%)", high_count],
+        ["Spec Diff Matches (Review)", spec_diff_count],
         ["Medium Matches (40-64.9%)", medium_count],
         ["Low Matches (<40%)", low_count],
         ["No Match", none_count],

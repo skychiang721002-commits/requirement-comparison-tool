@@ -1,6 +1,6 @@
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -10,6 +10,7 @@ from app.db.models import Requirement
 from app.services.embedding.base import EmbeddingProvider
 from app.services.requirement_service import build_length_sorted_text_batches
 from app.services.retrieval.bm25 import BM25Scorer
+from app.services.retrieval.spec_diff import analyze_spec_diff, apply_spec_diff_penalty
 from app.services.retrieval.vector import cosine_similarities, decode_vector
 from app.services.text_normalizer import find_matched_terms
 
@@ -22,6 +23,12 @@ class ScoredMatch:
     lexical_score: float
     matched_terms: list[str]
     requirement: Requirement
+    raw_score: float | None = None
+    spec_penalty: float = 0.0
+    has_spec_diff: bool = False
+    spec_diff_summary: str | None = None
+    query_only_specs: list[str] = field(default_factory=list)
+    doc_only_specs: list[str] = field(default_factory=list)
 
 
 class HybridRetriever:
@@ -158,25 +165,41 @@ class HybridRetriever:
             combined = effective_w_sem * sem_scores + effective_w_lex * lex_scores
             order = np.argsort(-combined)
 
-            matches: list[ScoredMatch] = []
-            for doc_idx in order:
-                score_val = float(combined[doc_idx])
-                if score_val < min_score:
+            pool_size = min(n_docs, max(top_k * 4, 20))
+            pool: list[tuple[float, float, int, object]] = []
+            for doc_idx in order[:pool_size]:
+                idx_int = int(doc_idx)
+                raw_score = float(combined[idx_int])
+                req = candidates[idx_int]
+                diff = analyze_spec_diff(query, req.content)
+                final_score = apply_spec_diff_penalty(raw_score, diff)
+                if final_score < min_score:
                     continue
-                req = candidates[int(doc_idx)]
+                pool.append((final_score, raw_score, idx_int, diff))
+
+            # Exact-spec matches naturally rank above penalized spec-mismatched matches.
+            pool.sort(key=lambda item: (-item[0], -item[1]))
+
+            matches: list[ScoredMatch] = []
+            for final_score, raw_score, idx_int, diff in pool[:top_k]:
+                req = candidates[idx_int]
                 terms = find_matched_terms(query, req.content)
                 matches.append(
                     ScoredMatch(
                         rank=len(matches) + 1,
-                        score=round(score_val, 4),
-                        semantic_score=round(float(sem_scores[doc_idx]), 4),
-                        lexical_score=round(float(lex_scores[doc_idx]), 4),
+                        score=round(final_score, 4),
+                        raw_score=round(raw_score, 4),
+                        spec_penalty=diff.penalty,  # type: ignore[attr-defined]
+                        has_spec_diff=diff.has_diff,  # type: ignore[attr-defined]
+                        spec_diff_summary=diff.summary,  # type: ignore[attr-defined]
+                        query_only_specs=diff.query_only,  # type: ignore[attr-defined]
+                        doc_only_specs=diff.doc_only,  # type: ignore[attr-defined]
+                        semantic_score=round(float(sem_scores[idx_int]), 4),
+                        lexical_score=round(float(lex_scores[idx_int]), 4),
                         matched_terms=terms,
                         requirement=req,
                     )
                 )
-                if len(matches) >= top_k:
-                    break
             all_results.append(matches)
             if (
                 progress_callback is not None

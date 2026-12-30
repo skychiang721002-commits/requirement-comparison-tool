@@ -15,7 +15,7 @@ interface BatchComparePageProps {
   defaultSemanticWeight: number
 }
 
-type ConfidenceFilter = 'all' | 'high' | 'review'
+type ConfidenceFilter = 'all' | 'high' | 'spec_diff' | 'review'
 
 function isJobActive(job: JobStatusResponse | null): boolean {
   return job !== null && (job.status === 'queued' || job.status === 'running')
@@ -232,23 +232,32 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
   const counts = useMemo(() => {
     const rows = result?.rows ?? []
     let high = 0
+    let specDiff = 0
     for (const r of rows) {
-      if ((r.matches[0]?.score ?? 0) >= 0.65) high += 1
+      const top = r.matches[0]
+      if (top?.has_spec_diff) {
+        specDiff += 1
+      } else if (top && top.score >= 0.65) {
+        high += 1
+      }
     }
-    return { all: rows.length, high, review: rows.length - high }
+    return { all: rows.length, high, specDiff, review: rows.length - high - specDiff }
   }, [result])
 
   const filteredRows = useMemo(() => {
     if (!result) return []
     const needle = searchTerm.trim().toLowerCase()
     return result.rows.filter((row) => {
-      const topScore = row.matches[0]?.score ?? 0
-      if (confidenceFilter === 'high' && topScore < 0.65) return false
-      if (confidenceFilter === 'review' && topScore >= 0.65) return false
+      const top = row.matches[0]
+      const topScore = top?.score ?? 0
+      const isDiff = Boolean(top?.has_spec_diff)
+      if (confidenceFilter === 'high' && (isDiff || !top || topScore < 0.65)) return false
+      if (confidenceFilter === 'spec_diff' && !isDiff) return false
+      if (confidenceFilter === 'review' && (isDiff || (top && topScore >= 0.65))) return false
       if (needle) {
         const hay = `${row.customer_object_id ?? ''} ${row.query} ${
-          row.matches[0]?.requirement.category_sa ?? ''
-        }`.toLowerCase()
+          top?.requirement.category_sa ?? ''
+        } ${top?.spec_diff_summary ?? ''}`.toLowerCase()
         if (!hay.includes(needle)) return false
       }
       return true
@@ -525,6 +534,13 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
               </button>
               <button
                 type="button"
+                className={`pill-btn ${confidenceFilter === 'spec_diff' ? 'active' : ''}`}
+                onClick={() => setConfidenceFilter('spec_diff')}
+              >
+                ⚠ 數值不同（{counts.specDiff}）
+              </button>
+              <button
+                type="button"
                 className={`pill-btn ${confidenceFilter === 'review' ? 'active' : ''}`}
                 onClick={() => setConfidenceFilter('review')}
               >
@@ -534,7 +550,7 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
             <input
               className="input"
               style={{ maxWidth: 280 }}
-              placeholder="篩選 ID、內文或分類..."
+              placeholder="篩選 ID、內文、分類或差異數值..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
             />
@@ -565,16 +581,22 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                     const top = row.matches[0]
                     const score = top?.score ?? 0
                     const isSelected = activeRow?.row_number === row.row_number
-                    const levelBadge =
-                      !top ? (
-                        <span className="badge">無</span>
-                      ) : score >= 0.65 ? (
-                        <span className="badge badge-success">高</span>
-                      ) : score >= 0.4 ? (
-                        <span className="badge badge-warning">中</span>
-                      ) : (
-                        <span className="badge">低</span>
-                      )
+                    const levelBadge = !top ? (
+                      <span className="badge">無</span>
+                    ) : top.has_spec_diff ? (
+                      <span
+                        className="badge badge-spec-diff"
+                        title={top.spec_diff_summary || '數值規格不同'}
+                      >
+                        ⚠ 數值不同
+                      </span>
+                    ) : score >= 0.65 ? (
+                      <span className="badge badge-success">高</span>
+                    ) : score >= 0.4 ? (
+                      <span className="badge badge-warning">中</span>
+                    ) : (
+                      <span className="badge">低</span>
+                    )
                     return (
                       <tr
                         key={row.row_number}

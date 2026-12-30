@@ -22,6 +22,12 @@ class CompareRequest(BaseModel):
 class MatchItem(BaseModel):
     rank: int
     score: float
+    raw_score: float | None = None
+    spec_penalty: float = 0.0
+    has_spec_diff: bool = False
+    spec_diff_summary: str | None = None
+    query_only_specs: list[str] = Field(default_factory=list)
+    doc_only_specs: list[str] = Field(default_factory=list)
     semantic_score: float
     lexical_score: float
     matched_terms: list[str] = Field(default_factory=list)

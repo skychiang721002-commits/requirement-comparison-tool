@@ -206,6 +206,11 @@ if (-not $SkipVcRedist) {
 # Remove __pycache__ inside copied app folders
 Get-ChildItem -Path $DstBackend -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
+$StaleSiteApp = Join-Path $PythonDir "Lib\site-packages\app"
+if (Test-Path $StaleSiteApp) {
+    Remove-Item -Recurse -Force $StaleSiteApp
+}
+
 # 8. Automated strict offline self-test
 Write-Host "`n[8/9] Running strict offline smoke test (HF_HUB_OFFLINE=1)..." -ForegroundColor Yellow
 $env:HF_HUB_OFFLINE = "1"
