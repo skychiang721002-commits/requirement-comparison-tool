@@ -166,8 +166,11 @@ Copy-Item -Force (Join-Path $RepoRoot "backend\.env.example") (Join-Path $DstBac
 Copy-Item -Recurse -Force $FrontendDist (Join-Path $BundleDir "frontend_dist")
 Copy-Item -Recurse -Force (Join-Path $RepoRoot "sample_data") (Join-Path $BundleDir "sample_data")
 
-Copy-Item -Force (Join-Path $ScriptDir "start_offline.bat") (Join-Path $BundleDir "start_offline.bat")
-Copy-Item -Force (Join-Path $ScriptDir "rebuild_index_offline.bat") (Join-Path $BundleDir "rebuild_index_offline.bat")
+foreach ($BatName in @("start_offline.bat", "rebuild_index_offline.bat")) {
+    $BatText = [System.IO.File]::ReadAllText((Join-Path $ScriptDir $BatName))
+    $BatCrlf = ($BatText -replace "`r`n", "`n") -replace "`n", "`r`n"
+    [System.IO.File]::WriteAllText((Join-Path $BundleDir $BatName), $BatCrlf, [System.Text.Encoding]::ASCII)
+}
 Copy-Item -Force (Join-Path $ScriptDir "README_OFFLINE.txt") (Join-Path $BundleDir "README_OFFLINE.txt")
 
 $EnvContent = @(
