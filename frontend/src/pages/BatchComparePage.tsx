@@ -239,7 +239,7 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
       const top = r.matches[0]
       if (top?.has_spec_diff) {
         specDiff += 1
-      } else if (top && top.score >= 0.65) {
+      } else if (top && top.score >= 0.8) {
         high += 1
       }
     }
@@ -253,9 +253,9 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
       const top = row.matches[0]
       const topScore = top?.score ?? 0
       const isDiff = Boolean(top?.has_spec_diff)
-      if (confidenceFilter === 'high' && (isDiff || !top || topScore < 0.65)) return false
+      if (confidenceFilter === 'high' && (isDiff || !top || topScore < 0.8)) return false
       if (confidenceFilter === 'spec_diff' && !isDiff) return false
-      if (confidenceFilter === 'review' && (isDiff || (top && topScore >= 0.65))) return false
+      if (confidenceFilter === 'review' && (isDiff || (top && topScore >= 0.8))) return false
       if (needle) {
         const hay = `${row.customer_object_id ?? ''} ${row.query} ${
           top?.requirement.category_sa ?? ''
@@ -571,7 +571,7 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                 className={`pill-btn ${confidenceFilter === 'high' ? 'active' : ''}`}
                 onClick={() => setConfidenceFilter('high')}
               >
-                高相似 ≥65%（{counts.high}）
+                高相似 ≥80%（{counts.high}）
               </button>
               <button
                 type="button"
@@ -585,7 +585,7 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                 className={`pill-btn ${confidenceFilter === 'review' ? 'active' : ''}`}
                 onClick={() => setConfidenceFilter('review')}
               >
-                待確認 &lt;65%（{counts.review}）
+                待確認 &lt;80%（{counts.review}）
               </button>
             </div>
             <input
@@ -635,9 +635,9 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                       >
                         ⚠ 數值不同
                       </span>
-                    ) : score >= 0.65 ? (
+                    ) : score >= 0.8 ? (
                       <span className="badge badge-success">高</span>
-                    ) : score >= 0.4 ? (
+                    ) : score >= 0.75 ? (
                       <span className="badge badge-warning">中</span>
                     ) : (
                       <span className="badge">低</span>

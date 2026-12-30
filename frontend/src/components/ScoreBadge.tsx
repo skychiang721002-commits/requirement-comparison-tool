@@ -19,16 +19,16 @@ export function ScoreBadge({
 
   const tone = hasSpecDiff
     ? 'score-diff'
-    : score >= 0.65
+    : score >= 0.8
       ? 'score-high'
-      : score >= 0.35
+      : score >= 0.75
         ? 'score-mid'
         : 'score-low'
   const barColor = hasSpecDiff
     ? '#c2410c'
-    : score >= 0.65
+    : score >= 0.8
       ? '#047857'
-      : score >= 0.35
+      : score >= 0.75
         ? '#1d4ed8'
         : '#94a3b8'
 
