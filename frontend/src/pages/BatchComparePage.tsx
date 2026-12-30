@@ -30,6 +30,7 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
   const [typeCol, setTypeCol] = useState('')
   const [skipHeadings, setSkipHeadings] = useState(true)
   const [topK, setTopK] = useState(3)
+  const [compareMode, setCompareMode] = useState<'staged' | 'hybrid'>('staged')
   const [semanticWeight, setSemanticWeight] = useState(defaultSemanticWeight)
   const [sourceProject, setSourceProject] = useState('')
   const [categorySa, setCategorySa] = useState('')
@@ -176,6 +177,7 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
     if (typeCol) form.append('type_col', typeCol)
     form.append('skip_headings', String(skipHeadings))
     form.append('top_k', String(topK))
+    form.append('compare_mode', compareMode)
     form.append('semantic_weight', String(semanticWeight))
     form.append('lexical_weight', String(Math.round((1 - semanticWeight) * 100) / 100))
     if (sourceProject) form.append('source_project', sourceProject)
@@ -447,21 +449,43 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                   />
                 </div>
                 <div className="row" style={{ gap: 6 }}>
-                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                    語意權重 {Math.round(semanticWeight * 100)}%
-                  </span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    value={semanticWeight}
+                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>比對模式</span>
+                  <select
+                    id="batch-compare-mode"
+                    className="select"
+                    style={{ width: 'auto', minWidth: 230 }}
+                    value={compareMode}
                     onChange={(e) => {
-                      setSemanticWeight(Number(e.target.value))
+                      setCompareMode(e.target.value === 'hybrid' ? 'hybrid' : 'staged')
                       setParamsChanged(true)
                     }}
-                  />
+                  >
+                    <option value="staged">三階段加速（ID → BM25 100% → 語意 100%）</option>
+                    <option value="hybrid">單階段混合加權（語意 × BM25）</option>
+                  </select>
                 </div>
+                {compareMode === 'hybrid' ? (
+                  <div className="row" style={{ gap: 6 }}>
+                    <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                      語意權重 {Math.round(semanticWeight * 100)}%
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={semanticWeight}
+                      onChange={(e) => {
+                        setSemanticWeight(Number(e.target.value))
+                        setParamsChanged(true)
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                    保留原檔列順序 · 前兩階段跳過語意模型加速
+                  </span>
+                )}
               </div>
 
               <div className="row">
@@ -515,6 +539,23 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
               <div className="metric-value">{result.total_candidates}</div>
             </div>
           </div>
+
+          {result.compare_mode === 'staged' && (
+            <div className="panel row" style={{ padding: '10px 16px', gap: 10 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                三階段命中分布（保留原檔順序）：
+              </span>
+              <span className="badge badge-success">
+                步驟1 ID 100%：{result.stage1_id_matches ?? 0} 筆
+              </span>
+              <span className="badge badge-success">
+                步驟2 BM25 100%：{result.stage2_bm25_matches ?? 0} 筆
+              </span>
+              <span className="badge badge-primary">
+                步驟3 語意 100%：{result.stage3_semantic_matches ?? 0} 筆
+              </span>
+            </div>
+          )}
 
           <div className="panel row-between" style={{ padding: '12px 16px' }}>
             <div className="filter-pills">
@@ -583,6 +624,10 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                     const isSelected = activeRow?.row_number === row.row_number
                     const levelBadge = !top ? (
                       <span className="badge">無</span>
+                    ) : top.match_stage === 'id_exact' ? (
+                      <span className="badge badge-success">ID 100%</span>
+                    ) : top.match_stage === 'bm25_exact' ? (
+                      <span className="badge badge-success">BM25 100%</span>
                     ) : top.has_spec_diff ? (
                       <span
                         className="badge badge-spec-diff"

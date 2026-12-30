@@ -28,6 +28,7 @@ class MatchItem(BaseModel):
     spec_diff_summary: str | None = None
     query_only_specs: list[str] = Field(default_factory=list)
     doc_only_specs: list[str] = Field(default_factory=list)
+    match_stage: str | None = None
     semantic_score: float
     lexical_score: float
     matched_terms: list[str] = Field(default_factory=list)
@@ -63,6 +64,10 @@ class BatchCompareResponse(BaseModel):
     total_candidates: int
     semantic_weight: float
     lexical_weight: float
+    compare_mode: str = "staged"
+    stage1_id_matches: int = 0
+    stage2_bm25_matches: int = 0
+    stage3_semantic_matches: int = 0
     embedding_provider: str
     embedding_model: str
     rows: list[BatchCompareRow]

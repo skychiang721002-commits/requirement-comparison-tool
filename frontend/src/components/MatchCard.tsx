@@ -18,6 +18,7 @@ export function MatchCard({ match, defaultExpandedQA = true }: MatchCardProps) {
     spec_diff_summary,
     query_only_specs = [],
     doc_only_specs = [],
+    match_stage,
     semantic_score,
     lexical_score,
     matched_terms,
@@ -30,6 +31,15 @@ export function MatchCard({ match, defaultExpandedQA = true }: MatchCardProps) {
         <div className="stack" style={{ gap: 6, flex: 1 }}>
           <div className="row" style={{ gap: 8 }}>
             <span className="rank-pill">#{rank}</span>
+            {match_stage === 'id_exact' && (
+              <span className="badge badge-success">階段1：ID 完全相符</span>
+            )}
+            {match_stage === 'bm25_exact' && (
+              <span className="badge badge-success">階段2：BM25 100% 相符</span>
+            )}
+            {match_stage === 'semantic' && (
+              <span className="badge badge-primary">階段3：100% 語意比對</span>
+            )}
             {has_spec_diff && <span className="badge badge-spec-diff">⚠ 數值規格不同</span>}
             <span className="badge badge-primary">{req.source_project}</span>
             {(req.customer_object_id || req.source_row_id) && (

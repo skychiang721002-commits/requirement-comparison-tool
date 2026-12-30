@@ -2,6 +2,7 @@ import csv
 import io
 import json
 import threading
+from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
@@ -30,7 +31,12 @@ from app.services.requirement_service import (
     upsert_embedding_for_requirements,
 )
 from app.services.retrieval.hybrid import HybridRetriever
-from app.services.text_normalizer import normalize_for_indexing
+from app.services.retrieval.spec_diff import analyze_spec_diff
+from app.services.text_normalizer import (
+    find_matched_terms,
+    normalize_for_indexing,
+    tokenize_for_bm25,
+)
 
 # Auto-detection aliases for both historical SA sheets and incoming customer requirement sheets.
 COLUMN_ALIASES: dict[str, list[str]] = {
@@ -424,6 +430,36 @@ def validate_batch_compare_file(
     return count
 
 
+def _to_match_item(m: Any, match_stage: str) -> MatchItem:
+    return MatchItem(
+        rank=m.rank,
+        score=m.score,
+        raw_score=m.raw_score,
+        spec_penalty=m.spec_penalty,
+        has_spec_diff=m.has_spec_diff,
+        spec_diff_summary=m.spec_diff_summary,
+        query_only_specs=m.query_only_specs,
+        doc_only_specs=m.doc_only_specs,
+        match_stage=match_stage,
+        semantic_score=m.semantic_score,
+        lexical_score=m.lexical_score,
+        matched_terms=m.matched_terms,
+        requirement=serialize_requirement(m.requirement),
+    )
+
+
+def _rank_exact_hits(
+    hits: list[Requirement], q_norm: str
+) -> list[Requirement]:
+    return sorted(
+        hits,
+        key=lambda r: (
+            0 if normalize_for_indexing(r.content).lower() == q_norm else 1,
+            -r.id,
+        ),
+    )
+
+
 def run_batch_compare(
     db: Session,
     content: bytes,
@@ -442,6 +478,7 @@ def run_batch_compare(
     semantic_weight: float | None = None,
     lexical_weight: float | None = None,
     filters: CompareFilters | None = None,
+    compare_mode: str = "staged",
     progress_callback: Callable[[int, int, str], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> BatchCompareResponse:
@@ -478,50 +515,209 @@ def run_batch_compare(
         default_semantic_weight=default_semantic_weight,
         default_lexical_weight=default_lexical_weight,
     )
-    queries = [item[4] for item in target_rows]
-    batch_matches, eff_sem, eff_lex = retriever.compare_batch(
-        queries=queries,
-        candidates=candidates,
-        top_k=top_k,
-        min_score=min_score,
-        semantic_weight=semantic_weight,
-        lexical_weight=lexical_weight,
-        progress_callback=progress_callback,
-        cancel_event=cancel_event,
-    )
+    mode = "hybrid" if (compare_mode or "").strip().lower() == "hybrid" else "staged"
 
-    result_rows: list[BatchCompareRow] = []
-    for (row_num, obj_id, obj_type, heading, q_text), scored_list in zip(
-        target_rows, batch_matches, strict=True
-    ):
-        matches = [
-            MatchItem(
-                rank=m.rank,
-                score=m.score,
-                raw_score=m.raw_score,
-                spec_penalty=m.spec_penalty,
-                has_spec_diff=m.has_spec_diff,
-                spec_diff_summary=m.spec_diff_summary,
-                query_only_specs=m.query_only_specs,
-                doc_only_specs=m.doc_only_specs,
-                semantic_score=m.semantic_score,
-                lexical_score=m.lexical_score,
-                matched_terms=m.matched_terms,
-                requirement=serialize_requirement(m.requirement),
-            )
-            for m in scored_list
-        ]
-        result_rows.append(
+    if mode == "hybrid":
+        queries = [item[4] for item in target_rows]
+        batch_matches, eff_sem, eff_lex = retriever.compare_batch(
+            queries=queries,
+            candidates=candidates,
+            top_k=top_k,
+            min_score=min_score,
+            semantic_weight=semantic_weight,
+            lexical_weight=lexical_weight,
+            progress_callback=progress_callback,
+            cancel_event=cancel_event,
+        )
+        result_rows = [
             BatchCompareRow(
                 row_number=row_num,
                 customer_object_id=obj_id,
                 object_type=obj_type,
                 section_heading=heading,
                 query=q_text,
-                matches=matches,
+                matches=[_to_match_item(m, "hybrid") for m in scored_list],
             )
+            for (row_num, obj_id, obj_type, heading, q_text), scored_list in zip(
+                target_rows, batch_matches, strict=True
+            )
+        ]
+        return BatchCompareResponse(
+            filename=filename,
+            sheet_name=selected,
+            total_rows=len(rows),
+            compared_rows=len(result_rows),
+            skipped_headings=skipped_headings,
+            total_candidates=len(candidates),
+            semantic_weight=eff_sem,
+            lexical_weight=eff_lex,
+            compare_mode="hybrid",
+            embedding_provider=provider.provider_name,
+            embedding_model=provider.model_name,
+            rows=result_rows,
         )
 
+    # Staged 3-step pipeline (strictly preserves original input row order)
+    total_target = len(target_rows)
+    results_by_idx: dict[int, BatchCompareRow] = {}
+    stage1_count = 0
+    stage2_count = 0
+
+    by_customer_id: dict[str, list[Requirement]] = {}
+    by_source_row_id: dict[str, list[Requirement]] = {}
+    by_norm_text: dict[str, list[Requirement]] = {}
+    by_token_sig: dict[tuple[tuple[str, int], ...], list[Requirement]] = {}
+
+    for cand in candidates:
+        if cand.customer_object_id:
+            by_customer_id.setdefault(cand.customer_object_id.strip().lower(), []).append(cand)
+        if cand.source_row_id:
+            by_source_row_id.setdefault(cand.source_row_id.strip().lower(), []).append(cand)
+        c_norm = normalize_for_indexing(cand.content).lower()
+        if c_norm:
+            by_norm_text.setdefault(c_norm, []).append(cand)
+        c_tokens = tokenize_for_bm25(cand.content)
+        if c_tokens:
+            sig = tuple(sorted(Counter(c_tokens).items()))
+            by_token_sig.setdefault(sig, []).append(cand)
+
+    # Stage 1: Exact ID match (Customer Object ID / Source Row ID)
+    for i, (row_num, obj_id, obj_type, heading, q_text) in enumerate(target_rows):
+        if not obj_id:
+            continue
+        key = obj_id.strip().lower()
+        id_hits = by_customer_id.get(key) or by_source_row_id.get(key)
+        if not id_hits:
+            continue
+        q_norm = normalize_for_indexing(q_text).lower()
+        ordered_hits = _rank_exact_hits(id_hits, q_norm)[:top_k]
+        matches = [
+            MatchItem(
+                rank=rank_idx,
+                score=1.0,
+                raw_score=1.0,
+                spec_penalty=0.0,
+                has_spec_diff=False,
+                spec_diff_summary=None,
+                match_stage="id_exact",
+                semantic_score=0.0,
+                lexical_score=0.0,
+                matched_terms=find_matched_terms(q_text, req.content),
+                requirement=serialize_requirement(req),
+            )
+            for rank_idx, req in enumerate(ordered_hits, start=1)
+        ]
+        results_by_idx[i] = BatchCompareRow(
+            row_number=row_num,
+            customer_object_id=obj_id,
+            object_type=obj_type,
+            section_heading=heading,
+            query=q_text,
+            matches=matches,
+        )
+        stage1_count += 1
+
+    if progress_callback is not None:
+        progress_callback(
+            stage1_count,
+            total_target,
+            f"步驟 1/3 編號比對完成：直接命中 {stage1_count} / {total_target} 筆",
+        )
+
+    # Stage 2: True 100% BM25 / lexical exact match (no numeric spec diff)
+    for i in range(total_target):
+        if i in results_by_idx:
+            continue
+        row_num, obj_id, obj_type, heading, q_text = target_rows[i]
+        q_norm = normalize_for_indexing(q_text).lower()
+        exact_hits = list(by_norm_text.get(q_norm, [])) if q_norm else []
+        if not exact_hits:
+            q_tokens = tokenize_for_bm25(q_text)
+            if q_tokens:
+                sig = tuple(sorted(Counter(q_tokens).items()))
+                exact_hits = [
+                    cand
+                    for cand in by_token_sig.get(sig, [])
+                    if not analyze_spec_diff(q_text, cand.content).has_diff
+                ]
+        if not exact_hits:
+            continue
+        ordered_hits = _rank_exact_hits(exact_hits, q_norm)[:top_k]
+        matches = [
+            MatchItem(
+                rank=rank_idx,
+                score=1.0,
+                raw_score=1.0,
+                spec_penalty=0.0,
+                has_spec_diff=False,
+                spec_diff_summary=None,
+                match_stage="bm25_exact",
+                semantic_score=0.0,
+                lexical_score=1.0,
+                matched_terms=find_matched_terms(q_text, req.content),
+                requirement=serialize_requirement(req),
+            )
+            for rank_idx, req in enumerate(ordered_hits, start=1)
+        ]
+        results_by_idx[i] = BatchCompareRow(
+            row_number=row_num,
+            customer_object_id=obj_id,
+            object_type=obj_type,
+            section_heading=heading,
+            query=q_text,
+            matches=matches,
+        )
+        stage2_count += 1
+
+    resolved_before_sem = stage1_count + stage2_count
+    remaining_indices = [i for i in range(total_target) if i not in results_by_idx]
+    stage3_count = len(remaining_indices)
+
+    if progress_callback is not None:
+        progress_callback(
+            resolved_before_sem,
+            total_target,
+            (
+                f"步驟 2/3 BM25 100% 比對完成：累計命中 {resolved_before_sem} / {total_target} 筆，"
+                f"剩餘 {stage3_count} 筆進入語意比對"
+            ),
+        )
+
+    # Stage 3: 100% Semantic on remaining unresolved rows (Option A spec-diff penalty applies)
+    eff_sem, eff_lex = 1.0, 0.0
+    if remaining_indices:
+        rem_queries = [target_rows[i][4] for i in remaining_indices]
+
+        def _wrapped_stage3_progress(done: int, rem_total: int, msg: str) -> None:
+            if progress_callback is not None:
+                progress_callback(
+                    resolved_before_sem + done,
+                    total_target,
+                    f"步驟 3/3 100% 語意比對（剩餘 {rem_total} 筆）：{msg}",
+                )
+
+        batch_matches, eff_sem, eff_lex = retriever.compare_batch(
+            queries=rem_queries,
+            candidates=candidates,
+            top_k=top_k,
+            min_score=min_score,
+            semantic_weight=1.0,
+            lexical_weight=0.0,
+            progress_callback=_wrapped_stage3_progress if progress_callback is not None else None,
+            cancel_event=cancel_event,
+        )
+        for orig_idx, scored_list in zip(remaining_indices, batch_matches, strict=True):
+            row_num, obj_id, obj_type, heading, q_text = target_rows[orig_idx]
+            results_by_idx[orig_idx] = BatchCompareRow(
+                row_number=row_num,
+                customer_object_id=obj_id,
+                object_type=obj_type,
+                section_heading=heading,
+                query=q_text,
+                matches=[_to_match_item(m, "semantic") for m in scored_list],
+            )
+
+    result_rows = [results_by_idx[i] for i in range(total_target)]
     return BatchCompareResponse(
         filename=filename,
         sheet_name=selected,
@@ -531,6 +727,10 @@ def run_batch_compare(
         total_candidates=len(candidates),
         semantic_weight=eff_sem,
         lexical_weight=eff_lex,
+        compare_mode="staged",
+        stage1_id_matches=stage1_count,
+        stage2_bm25_matches=stage2_count,
+        stage3_semantic_matches=stage3_count,
         embedding_provider=provider.provider_name,
         embedding_model=provider.model_name,
         rows=result_rows,
@@ -686,9 +886,17 @@ def commit_qa_import(
     )
 
 
-def _match_level(score: float | None, has_spec_diff: bool = False) -> tuple[str, str, str]:
+def _match_level(
+    score: float | None,
+    has_spec_diff: bool = False,
+    match_stage: str | None = None,
+) -> tuple[str, str, str]:
     if score is None:
         return "None", "F1F5F9", "475569"
+    if match_stage == "id_exact":
+        return "ID Exact", "DCFCE7", "047857"
+    if match_stage == "bm25_exact":
+        return "BM25 Exact", "DCFCE7", "047857"
     if has_spec_diff:
         return "Spec Diff", "FFEDD5", "C2410C"
     if score >= 0.65:
@@ -711,18 +919,17 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
 
     headers = [
         "Excel Row",
-        "Customer Object ID",
-        "Object Type",
         "Section Heading",
+        "Customer Object ID",
+        "Matched ID",
         "Customer Requirement",
+        "Matched Content",
+        "Matched Project",
         "Match Level",
         "Spec Diff Detail",
         "Top1 Score (%)",
         "Top1 Semantic (%)",
         "Top1 BM25 (%)",
-        "Matched Project",
-        "Matched ID",
-        "Matched Content",
         "Matched Chinese",
         "A_Category_SA",
         "A_CategorySupport",
@@ -733,12 +940,6 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
         "A_Target_Doc",
         "Matched Terms",
         "Reference Q&A",
-        "Top2 Score (%)",
-        "Top2 Category_SA",
-        "Top2 ID",
-        "Top3 Score (%)",
-        "Top3 Category_SA",
-        "Top3 ID",
     ]
 
     header_fill = PatternFill(start_color="0F172A", end_color="0F172A", fill_type="solid")
@@ -760,15 +961,14 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
 
     for row_idx, row in enumerate(result.rows, start=2):
         top = row.matches[0] if len(row.matches) > 0 else None
-        top2 = row.matches[1] if len(row.matches) > 1 else None
-        top3 = row.matches[2] if len(row.matches) > 2 else None
         req = top.requirement if top else None
 
         level_label, level_color, level_text_color = _match_level(
             top.score if top else None,
             has_spec_diff=bool(top and top.has_spec_diff),
+            match_stage=top.match_stage if top else None,
         )
-        if level_label == "High":
+        if level_label in {"High", "ID Exact", "BM25 Exact"}:
             high_count += 1
         elif level_label == "Spec Diff":
             spec_diff_count += 1
@@ -782,18 +982,17 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
         ws.append(
             [
                 row.row_number,
-                row.customer_object_id or "",
-                row.object_type or "",
                 row.section_heading or "",
+                row.customer_object_id or "",
+                (req.customer_object_id or req.source_row_id or "") if req else "",
                 row.query,
+                req.content if req else "",
+                req.source_project if req else "",
                 level_label,
                 (top.spec_diff_summary or "") if top and top.has_spec_diff else "",
                 round(top.score * 100, 1) if top else "",
                 round(top.semantic_score * 100, 1) if top else "",
                 round(top.lexical_score * 100, 1) if top else "",
-                req.source_project if req else "",
-                (req.customer_object_id or req.source_row_id or "") if req else "",
-                req.content if req else "",
                 req.content_zh or "" if req else "",
                 req.category_sa or "" if req else "",
                 req.category_support or "" if req else "",
@@ -804,20 +1003,11 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
                 req.target_doc or "" if req else "",
                 ", ".join(top.matched_terms) if top else "",
                 _format_qa_text(req.qa_items) if req else "",
-                round(top2.score * 100, 1) if top2 else "",
-                (top2.requirement.category_sa or "") if top2 else "",
-                (top2.requirement.customer_object_id or top2.requirement.source_row_id or "")
-                if top2
-                else "",
-                round(top3.score * 100, 1) if top3 else "",
-                (top3.requirement.category_sa or "") if top3 else "",
-                (top3.requirement.customer_object_id or top3.requirement.source_row_id or "")
-                if top3
-                else "",
             ]
         )
 
-        level_cell = ws.cell(row=row_idx, column=6)
+        # Match Level is column H (index 8)
+        level_cell = ws.cell(row=row_idx, column=8)
         level_cell.fill = PatternFill(
             start_color=level_color, end_color=level_color, fill_type="solid"
         )
@@ -828,8 +1018,8 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
 
     ws.freeze_panes = "A2"
     col_widths = [
-        10, 22, 16, 24, 44, 13, 30, 13, 14, 12, 16, 20, 44, 34, 14, 16, 24, 16, 10,
-        20, 16, 22, 42, 13, 15, 20, 13, 15, 20,
+        12, 24, 22, 22, 46, 46, 22, 15, 28, 14, 15, 14, 36, 16, 18, 24, 16, 12,
+        22, 18, 22, 42,
     ]
     for i, w in enumerate(col_widths, start=1):
         ws.column_dimensions[get_column_letter(i)].width = w
@@ -902,10 +1092,14 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
         ["Item", "Value"],
         ["Input File", result.filename],
         ["Sheet Name", result.sheet_name],
+        ["Compare Mode", result.compare_mode],
         ["Total Rows", result.total_rows],
         ["Compared Rows", result.compared_rows],
         ["Skipped Headings", result.skipped_headings],
         ["Historical Candidates", result.total_candidates],
+        ["Stage 1: ID Exact Matches", result.stage1_id_matches],
+        ["Stage 2: BM25 100% Exact Matches", result.stage2_bm25_matches],
+        ["Stage 3: Semantic Matches", result.stage3_semantic_matches],
         ["Embedding Provider", result.embedding_provider],
         ["Embedding Model", result.embedding_model],
         ["Semantic Weight", result.semantic_weight],

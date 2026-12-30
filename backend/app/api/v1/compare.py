@@ -97,6 +97,7 @@ async def _handle_batch_compare(
     lexical_weight: float | None,
     source_project: str | None,
     category_sa: str | None,
+    compare_mode: str,
     db: Session,
     settings: Settings,
 ) -> BatchCompareResponse:
@@ -125,6 +126,7 @@ async def _handle_batch_compare(
             semantic_weight=semantic_weight,
             lexical_weight=lexical_weight,
             filters=filters,
+            compare_mode=compare_mode,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -146,6 +148,7 @@ async def compare_batch_endpoint(
     lexical_weight: float | None = Form(default=None, ge=0.0, le=1.0),
     source_project: str | None = Form(default=None),
     category_sa: str | None = Form(default=None),
+    compare_mode: str = Form(default="staged"),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> BatchCompareResponse:
@@ -162,6 +165,7 @@ async def compare_batch_endpoint(
         lexical_weight,
         source_project,
         category_sa,
+        compare_mode,
         db,
         settings,
     )
@@ -181,6 +185,7 @@ async def compare_batch_async_endpoint(
     lexical_weight: float | None = Form(default=None, ge=0.0, le=1.0),
     source_project: str | None = Form(default=None),
     category_sa: str | None = Form(default=None),
+    compare_mode: str = Form(default="staged"),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> JobStatusResponse:
@@ -216,8 +221,8 @@ async def compare_batch_async_endpoint(
         worker_db = worker_session_factory()
         try:
             def _progress(done: int, target_total: int, msg: str) -> None:
-                start_timer = msg.startswith("模型已載入")
-                phase = "loading_model" if msg.startswith("正在載入") else "comparing"
+                start_timer = "模型已載入" in msg
+                phase = "loading_model" if "正在載入" in msg else "comparing"
                 ctx.update(
                     done,
                     target_total,
@@ -243,6 +248,7 @@ async def compare_batch_async_endpoint(
                 semantic_weight=semantic_weight,
                 lexical_weight=lexical_weight,
                 filters=filters,
+                compare_mode=compare_mode,
                 progress_callback=_progress,
                 cancel_event=ctx.cancel_event,
             )
@@ -250,7 +256,18 @@ async def compare_batch_async_endpoint(
             worker_db.close()
 
         ctx.set_export(result, download_name)
-        final_msg = f"批次比對完成：共比對 {result.compared_rows} 筆需求，可直接匯出 Excel 報告。"
+        if result.compare_mode == "staged":
+            final_msg = (
+                f"三階段比對完成（共 {result.compared_rows} 筆）："
+                f"ID 命中 {result.stage1_id_matches} · "
+                f"BM25 100% {result.stage2_bm25_matches} · "
+                f"語意比對 {result.stage3_semantic_matches}。"
+            )
+        else:
+            final_msg = (
+                f"批次比對完成：共比對 {result.compared_rows} 筆需求，"
+                "可直接匯出 Excel 報告。"
+            )
         return result.model_dump(mode="json"), final_msg
 
     return job_manager.submit(
@@ -275,6 +292,7 @@ async def compare_batch_export_endpoint(
     lexical_weight: float | None = Form(default=None, ge=0.0, le=1.0),
     source_project: str | None = Form(default=None),
     category_sa: str | None = Form(default=None),
+    compare_mode: str = Form(default="staged"),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> StreamingResponse:
@@ -291,6 +309,7 @@ async def compare_batch_export_endpoint(
         lexical_weight,
         source_project,
         category_sa,
+        compare_mode,
         db,
         settings,
     )
