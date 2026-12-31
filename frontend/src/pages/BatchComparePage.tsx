@@ -15,7 +15,18 @@ interface BatchComparePageProps {
   defaultSemanticWeight: number
 }
 
-type ConfidenceFilter = 'all' | 'high' | 'spec_diff' | 'review'
+type ConfidenceFilter = 'all' | 'high' | 'medium' | 'low' | 'spec_diff'
+
+type MatchLevel = 'High' | 'Medium' | 'Low' | 'None'
+
+function getMatchLevel(top: BatchCompareResponse['rows'][number]['matches'][number] | undefined): MatchLevel {
+  if (!top) return 'None'
+  if (top.match_stage === 'id_exact' || top.match_stage === 'bm25_exact' || top.score >= 0.8) {
+    return 'High'
+  }
+  if (top.score >= 0.75) return 'Medium'
+  return 'Low'
+}
 
 function isJobActive(job: JobStatusResponse | null): boolean {
   return job !== null && (job.status === 'queued' || job.status === 'running')
@@ -234,16 +245,18 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
   const counts = useMemo(() => {
     const rows = result?.rows ?? []
     let high = 0
+    let medium = 0
+    let low = 0
     let specDiff = 0
     for (const r of rows) {
       const top = r.matches[0]
-      if (top?.has_spec_diff) {
-        specDiff += 1
-      } else if (top && top.score >= 0.8) {
-        high += 1
-      }
+      const level = getMatchLevel(top)
+      if (level === 'High') high += 1
+      else if (level === 'Medium') medium += 1
+      else if (level === 'Low') low += 1
+      if (top?.has_spec_diff) specDiff += 1
     }
-    return { all: rows.length, high, specDiff, review: rows.length - high - specDiff }
+    return { all: rows.length, high, medium, low, specDiff }
   }, [result])
 
   const filteredRows = useMemo(() => {
@@ -251,11 +264,12 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
     const needle = searchTerm.trim().toLowerCase()
     return result.rows.filter((row) => {
       const top = row.matches[0]
-      const topScore = top?.score ?? 0
+      const level = getMatchLevel(top)
       const isDiff = Boolean(top?.has_spec_diff)
-      if (confidenceFilter === 'high' && (isDiff || !top || topScore < 0.8)) return false
+      if (confidenceFilter === 'high' && level !== 'High') return false
+      if (confidenceFilter === 'medium' && level !== 'Medium') return false
+      if (confidenceFilter === 'low' && level !== 'Low') return false
       if (confidenceFilter === 'spec_diff' && !isDiff) return false
-      if (confidenceFilter === 'review' && (isDiff || (top && topScore >= 0.8))) return false
       if (needle) {
         const hay = `${row.customer_object_id ?? ''} ${row.query} ${
           top?.requirement.category_sa ?? ''
@@ -571,7 +585,21 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                 className={`pill-btn ${confidenceFilter === 'high' ? 'active' : ''}`}
                 onClick={() => setConfidenceFilter('high')}
               >
-                高相似 ≥80%（{counts.high}）
+                High ≥80%（{counts.high}）
+              </button>
+              <button
+                type="button"
+                className={`pill-btn ${confidenceFilter === 'medium' ? 'active' : ''}`}
+                onClick={() => setConfidenceFilter('medium')}
+              >
+                Medium 75–80%（{counts.medium}）
+              </button>
+              <button
+                type="button"
+                className={`pill-btn ${confidenceFilter === 'low' ? 'active' : ''}`}
+                onClick={() => setConfidenceFilter('low')}
+              >
+                Low &lt;75%（{counts.low}）
               </button>
               <button
                 type="button"
@@ -579,13 +607,6 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                 onClick={() => setConfidenceFilter('spec_diff')}
               >
                 ⚠ 數值不同（{counts.specDiff}）
-              </button>
-              <button
-                type="button"
-                className={`pill-btn ${confidenceFilter === 'review' ? 'active' : ''}`}
-                onClick={() => setConfidenceFilter('review')}
-              >
-                待確認 &lt;80%（{counts.review}）
               </button>
             </div>
             <input
@@ -604,7 +625,8 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                   <th>列</th>
                   <th>客戶需求 ID</th>
                   <th>客戶需求內文</th>
-                  <th>信心度</th>
+                  <th>Match Level</th>
+                  <th>數值差異</th>
                   <th>Top-1 分數</th>
                   <th>推薦分類</th>
                   <th>Q&amp;A</th>
@@ -613,7 +635,7 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
               <tbody>
                 {filteredRows.length === 0 ? (
                   <tr>
-                    <td colSpan={7} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
+                    <td colSpan={8} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
                       沒有符合篩選條件的列
                     </td>
                   </tr>
@@ -621,26 +643,27 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                   filteredRows.map((row) => {
                     const top = row.matches[0]
                     const score = top?.score ?? 0
+                    const level = getMatchLevel(top)
                     const isSelected = activeRow?.row_number === row.row_number
-                    const levelBadge = !top ? (
-                      <span className="badge">無</span>
-                    ) : top.match_stage === 'id_exact' ? (
-                      <span className="badge badge-success">ID 100%</span>
-                    ) : top.match_stage === 'bm25_exact' ? (
-                      <span className="badge badge-success">BM25 100%</span>
-                    ) : top.has_spec_diff ? (
+                    const levelBadge =
+                      level === 'None' ? (
+                        <span className="badge">無</span>
+                      ) : level === 'High' ? (
+                        <span className="badge badge-success">High</span>
+                      ) : level === 'Medium' ? (
+                        <span className="badge badge-warning">Medium</span>
+                      ) : (
+                        <span className="badge">Low</span>
+                      )
+                    const diffCell = top?.has_spec_diff ? (
                       <span
                         className="badge badge-spec-diff"
                         title={top.spec_diff_summary || '數值規格不同'}
                       >
-                        ⚠ 數值不同
+                        {top.spec_diff_summary || '⚠ 數值不同'}
                       </span>
-                    ) : score >= 0.8 ? (
-                      <span className="badge badge-success">高</span>
-                    ) : score >= 0.75 ? (
-                      <span className="badge badge-warning">中</span>
                     ) : (
-                      <span className="badge">低</span>
+                      '—'
                     )
                     return (
                       <tr
@@ -654,6 +677,7 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                           <div className="truncate-cell">{row.query}</div>
                         </td>
                         <td>{levelBadge}</td>
+                        <td>{diffCell}</td>
                         <td className="mono" style={{ fontWeight: 700 }}>
                           {top ? `${(score * 100).toFixed(1)}%` : '無'}
                         </td>

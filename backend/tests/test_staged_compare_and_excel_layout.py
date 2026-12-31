@@ -153,17 +153,81 @@ def test_staged_compare_skips_embedding_preserves_order_and_exports_22_cols(tmp_
         assert headers == EXPECTED_HEADERS_22
         assert comp_ws.cell(row=2, column=3).value == "HIST-1"
         assert comp_ws.cell(row=2, column=4).value == "HIST-1"
-        assert comp_ws.cell(row=2, column=8).value == "ID Exact"
-        assert comp_ws.cell(row=3, column=8).value == "BM25 Exact"
-        assert comp_ws.cell(row=6, column=8).value == "ID Exact"
+        assert comp_ws.cell(row=2, column=8).value == "High"
+        assert comp_ws.cell(row=3, column=8).value == "High"
+        assert comp_ws.cell(row=6, column=8).value == "High"
         # Column H fill applied
         assert comp_ws.cell(row=2, column=8).fill.start_color.rgb.endswith("DCFCE7")
+        # Every non-empty Match Level cell is strictly High, Medium, or Low
+        for r_idx in range(2, comp_ws.max_row + 1):
+            val = comp_ws.cell(row=r_idx, column=8).value
+            if val is not None:
+                assert val in {"High", "Medium", "Low"}
 
         summary_map = {r[0]: r[1] for r in wb["Summary"].iter_rows(values_only=True)}
         assert summary_map["Compare Mode"] == "staged"
         assert summary_map["Stage 1: ID Exact Matches"] == 2
         assert summary_map["Stage 2: BM25 100% Exact Matches"] == 1
         assert summary_map["Stage 3: Semantic Matches"] == 2
+
+    engine.dispose()
+
+
+def test_stage1_id_exact_reports_spec_diff_without_changing_high_level(tmp_path: Path) -> None:
+    db_file = tmp_path / "stage1_diff.db"
+    engine = create_db_engine(f"sqlite:///{db_file}")
+    Base.metadata.create_all(bind=engine)
+    SessionMaker = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    provider = _SpyEmbeddingProvider()
+
+    with SessionMaker() as db:
+        content = "Display luminance shall reach 800 cd/m2 across full active area."
+        norm = normalize_for_indexing(content)
+        vec = provider.embed_documents([norm])[0]
+        req = Requirement(
+            source_project="SYN_HIST",
+            customer_object_id="HIST-LUM",
+            content=content,
+            normalized_content=norm,
+            category_sa="HW",
+        )
+        req.embedding = RequirementEmbedding(
+            model_name=provider.model_name,
+            dimension=provider.dimension,
+            vector_bytes=encode_vector(vec),
+        )
+        db.add(req)
+        db.commit()
+
+        incoming_csv = (
+            "A_CustomerObjectID,Specification Analysis,A_ObjectType\n"
+            "HIST-LUM,Display luminance shall reach 1000 cd/m2 across full active area.,HW\n"
+        ).encode("utf-8")
+
+        res = run_batch_compare(
+            db=db,
+            content=incoming_csv,
+            filename="incoming.csv",
+            provider=provider,
+            default_semantic_weight=0.65,
+            default_lexical_weight=0.35,
+            top_k=1,
+            compare_mode="staged",
+        )
+        top = res.rows[0].matches[0]
+        assert top.match_stage == "id_exact"
+        assert top.score == 1.0
+        assert top.spec_penalty == 0.0
+        assert top.has_spec_diff is True
+        assert "1000" in (top.spec_diff_summary or "")
+        assert "800" in (top.spec_diff_summary or "")
+
+        xlsx_bytes = export_batch_compare_xlsx(res)
+        wb = load_workbook(io.BytesIO(xlsx_bytes))
+        comp_ws = wb["Comparison_Results"]
+        assert comp_ws.cell(row=2, column=8).value == "High"
+        assert "1000" in str(comp_ws.cell(row=2, column=9).value)
+        assert comp_ws.cell(row=2, column=9).fill.start_color.rgb.endswith("FFEDD5")
 
     engine.dispose()
 
