@@ -25,6 +25,19 @@ _QM_RE = re.compile(r"\bQM\b")
 _RESOLUTION_RE = re.compile(r"\b(\d{3,5})\s*[x×]\s*(\d{3,5})\b", re.IGNORECASE)
 _RATIO_RE = re.compile(r"(?<![\d:])(\d{1,2})\s*:\s*(\d{1,2})(?![\d:])")
 
+# Communication / diagnostic signal identifier patterns
+_ATT_VAR_SIGNAL_RE = re.compile(
+    r"\bAtt_var@\s*([A-Za-z][A-Za-z0-9_.]*(?:\([^)]+\))?[A-Za-z0-9_]*)",
+    re.IGNORECASE,
+)
+_DOT_SIGNAL_RE = re.compile(
+    r"(?<![A-Za-z0-9_])([A-Z][A-Z0-9]+_[A-Z0-9_]+\.[A-Z0-9_]+)(?![A-Za-z0-9_])"
+)
+_SIGNAL_NAME_RE = re.compile(
+    r"(?<![A-Za-z0-9_])([A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+)(?![A-Za-z0-9_])"
+)
+_SIGNAL_CATS: frozenset[str] = frozenset({"signal", "signal_var"})
+
 # Noise patterns masked before numeric extraction
 _SECTION_LABEL_RE = re.compile(
     r"\b(?:section|sec\.?|chapter|clause|table|tab\.?|figure|fig\.?|rev\.?|revision|"
@@ -220,6 +233,20 @@ def extract_spec_tokens(text: str) -> list[SpecToken]:
         ),
     )
 
+    # 2.5. Communication / diagnostic signal identifiers (before noise/number masking)
+    def _on_signal_var(m: re.Match[str]) -> None:
+        val = m.group(1).rstrip(".,;:")
+        if val:
+            tokens.append(SpecToken(category="signal_var", canonical=val.upper(), display=val))
+
+    def _on_signal_name(m: re.Match[str]) -> None:
+        val = m.group(1)
+        tokens.append(SpecToken(category="signal", canonical=val.upper(), display=val))
+
+    _apply_pattern(chars, _ATT_VAR_SIGNAL_RE, _on_signal_var)
+    _apply_pattern(chars, _DOT_SIGNAL_RE, _on_signal_var)
+    _apply_pattern(chars, _SIGNAL_NAME_RE, _on_signal_name)
+
     # 3. Mask obvious non-spec references before unit/number extraction
     _apply_pattern(chars, _SECTION_LABEL_RE, lambda _m: None)
     _apply_pattern(chars, _MULTI_DOT_SECTION_RE, lambda _m: None)
@@ -297,6 +324,24 @@ def analyze_spec_diff(query: str, document: str) -> SpecDiffResult:
         return SpecDiffResult(
             has_diff=False, penalty=0.0, summary=None, query_only=[], doc_only=[]
         )
+
+    if not conflicting_cats:
+        q_has_sig = any(k[0] in _SIGNAL_CATS for k in q_only_keys)
+        d_has_sig = any(k[0] in _SIGNAL_CATS for k in d_only_keys)
+        q_has_non_sig = any(k[0] not in _SIGNAL_CATS for k in q_only_keys)
+        d_has_non_sig = any(k[0] not in _SIGNAL_CATS for k in d_only_keys)
+        sig_group = q_has_sig and d_has_sig
+        non_sig_group = q_has_non_sig and d_has_non_sig
+        if not sig_group and not non_sig_group:
+            return SpecDiffResult(
+                has_diff=False, penalty=0.0, summary=None, query_only=[], doc_only=[]
+            )
+        if not sig_group:
+            q_only_keys = [k for k in q_only_keys if k[0] not in _SIGNAL_CATS]
+            d_only_keys = [k for k in d_only_keys if k[0] not in _SIGNAL_CATS]
+        elif not non_sig_group:
+            q_only_keys = [k for k in q_only_keys if k[0] in _SIGNAL_CATS]
+            d_only_keys = [k for k in d_only_keys if k[0] in _SIGNAL_CATS]
 
     # Prioritize direct same-category conflicts first
     ordered_q_only: list[str] = []

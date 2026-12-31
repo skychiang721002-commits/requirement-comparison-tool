@@ -329,3 +329,92 @@ def test_spec_diff_keeps_real_match_top1_over_unrelated_no_number_noise() -> Non
     assert res_with_exact[0][1].has_spec_diff is True
     assert res_with_exact[0][1].spec_penalty == 0.0
     assert res_with_exact[0][1].score == 0.8
+
+
+def test_extract_and_diff_signal_identifiers_without_score_penalty() -> None:
+    q = "SIG_DIAG_TOUCH_POS_X_1\n(NoUpstreamRequest)\nAtt_var@ SIG_BUS.TOUCH_1"
+    d = "SIG_DIAG_REQ_PANEL\n(NoUpstreamRequest)\nAtt_var@ SIG_BUS.DIAG_STATE"
+
+    tokens = extract_spec_tokens(q)
+    cats = {(t.category, t.display) for t in tokens}
+    assert ("signal", "SIG_DIAG_TOUCH_POS_X_1") in cats
+    assert ("signal_var", "SIG_BUS.TOUCH_1") in cats
+    # Trailing numeric suffix inside signal identifier must not leak as bare number
+    assert all(t.category != "number" for t in tokens)
+
+    diff = analyze_spec_diff(q, d)
+    assert diff.has_diff is True
+    assert diff.penalty == 0.0
+    assert diff.summary is not None
+    assert "SIG_DIAG_TOUCH_POS_X_1" in diff.summary
+    assert "SIG_DIAG_REQ_PANEL" in diff.summary
+    assert "SIG_BUS.TOUCH_1" in diff.summary
+    assert "SIG_BUS.DIAG_STATE" in diff.summary
+    assert apply_spec_diff_penalty(0.77, diff) == 0.77
+
+    # Parenthesized Att_var@ expression
+    q_paren = "SIG_DIAG_BTN_EVENT\n(NoUpstreamRequest)\nAtt_var@ SIG_BUS.(BTN+BTN_1)"
+    d_paren = "SIG_DIAG_SW_VER\n(NoUpstreamRequest)\nAtt_var@ SIG_BUS.VER_INT"
+    diff_paren = analyze_spec_diff(q_paren, d_paren)
+    assert diff_paren.has_diff is True
+    assert diff_paren.penalty == 0.0
+    assert "SIG_BUS.(BTN+BTN_1)" in (diff_paren.summary or "")
+    assert "SIG_BUS.VER_INT" in (diff_paren.summary or "")
+
+    # Dot-qualified uppercase signal without Att_var@
+    dot_tokens = extract_spec_tokens("Forward CAN_TX.BRIGHTNESS_CMD every cycle.")
+    assert ("signal_var", "CAN_TX.BRIGHTNESS_CMD") in {(t.category, t.display) for t in dot_tokens}
+
+    # Identical signal definition returns no diff
+    assert analyze_spec_diff(q, q).has_diff is False
+
+    # Cross-domain numeric spec vs signal-only doc must not trigger noisy diff
+    cross_diff = analyze_spec_diff(
+        "Display brightness 800 cd/m2", "SIG_LVDS_IN diagnostic mode"
+    )
+    assert cross_diff.has_diff is False
+
+    # Single-letter prefix like A_ASIL must not be extracted as signal
+    prefix_tokens = extract_spec_tokens("Column A_ASIL describes safety rating and X_1 flag.")
+    assert all(t.category != "signal" for t in prefix_tokens)
+
+
+def test_excel_export_flags_signal_diff_without_penalty(test_client: TestClient) -> None:
+    sa_csv = (
+        "ID,A_CustomerObjectID,Specification Analysis,A_Category_SA,A_ObjectType\n"
+        'SA1,SYN-S1,"SIG_DIAG_REQ_PANEL\n(NoUpstreamRequest)\n'
+        'Att_var@ SIG_BUS.DIAG_STATE",SW,Functional\n'
+    ).encode("utf-8")
+    imp = test_client.post(
+        "/api/v1/imports/commit",
+        files={"file": ("sa_sig.csv", sa_csv, "text/csv")},
+        data={"source_project": "SIG_DIFF_PRJ", "skip_headings": "true"},
+    )
+    assert imp.status_code == 200
+
+    inc_csv = (
+        "A_CustomerObjectID,Specification Analysis,A_ObjectType\n"
+        'NEW-S1,"SIG_DIAG_TOUCH_POS_X_1\n(NoUpstreamRequest)\n'
+        'Att_var@ SIG_BUS.TOUCH_1",Functional\n'
+    ).encode("utf-8")
+    exp = test_client.post(
+        "/api/v1/compare/batch/export",
+        files={"file": ("inc_sig.csv", inc_csv, "text/csv")},
+        data={"top_k": "1"},
+    )
+    assert exp.status_code == 200
+    wb = load_workbook(io.BytesIO(exp.content))
+    comp_ws = wb["Comparison_Results"]
+    headers = [c.value for c in comp_ws[1]]
+    level_idx = headers.index("Match Level") + 1
+    detail_idx = headers.index("Spec Diff Detail") + 1
+    score_idx = headers.index("Top1 Score (%)") + 1
+    sem_idx = headers.index("Top1 Semantic (%)") + 1
+
+    assert comp_ws.cell(row=2, column=level_idx).value in {"High", "Medium", "Low"}
+    detail_val = str(comp_ws.cell(row=2, column=detail_idx).value)
+    assert "SIG_DIAG_TOUCH_POS_X_1" in detail_val
+    assert "SIG_DIAG_REQ_PANEL" in detail_val
+    assert comp_ws.cell(row=2, column=detail_idx).fill.start_color.rgb.endswith("FFEDD5")
+    # Stage 3 semantic score is unpenalized
+    assert comp_ws.cell(row=2, column=score_idx).value == comp_ws.cell(row=2, column=sem_idx).value

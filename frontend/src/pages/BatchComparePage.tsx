@@ -606,13 +606,13 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                 className={`pill-btn ${confidenceFilter === 'spec_diff' ? 'active' : ''}`}
                 onClick={() => setConfidenceFilter('spec_diff')}
               >
-                ⚠ 數值不同（{counts.specDiff}）
+                ⚠ 數值/訊號不同（{counts.specDiff}）
               </button>
             </div>
             <input
               className="input"
               style={{ maxWidth: 280 }}
-              placeholder="篩選 ID、內文、分類或差異數值..."
+              placeholder="篩選 ID、內文、分類或差異數值/訊號..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
             />
@@ -626,7 +626,7 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                   <th>客戶需求 ID</th>
                   <th>客戶需求內文</th>
                   <th>Match Level</th>
-                  <th>數值差異</th>
+                  <th>數值 / 訊號差異</th>
                   <th>Top-1 分數</th>
                   <th>推薦分類</th>
                   <th>Q&amp;A</th>
