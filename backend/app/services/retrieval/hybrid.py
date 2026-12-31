@@ -10,7 +10,11 @@ from app.db.models import Requirement
 from app.services.embedding.base import EmbeddingProvider
 from app.services.requirement_service import build_length_sorted_text_batches
 from app.services.retrieval.bm25 import BM25Scorer
-from app.services.retrieval.spec_diff import analyze_spec_diff, apply_spec_diff_penalty
+from app.services.retrieval.spec_diff import (
+    analyze_spec_diff,
+    apply_spec_diff_penalty,
+    spec_diff_rank_score,
+)
 from app.services.retrieval.vector import cosine_similarities, decode_vector
 from app.services.text_normalizer import find_matched_terms
 
@@ -166,22 +170,24 @@ class HybridRetriever:
             order = np.argsort(-combined)
 
             pool_size = min(n_docs, max(top_k * 4, 20))
-            pool: list[tuple[float, float, int, object]] = []
+            pool: list[tuple[float, float, float, int, object]] = []
             for doc_idx in order[:pool_size]:
                 idx_int = int(doc_idx)
                 raw_score = float(combined[idx_int])
                 req = candidates[idx_int]
                 diff = analyze_spec_diff(query, req.content)
+                rank_score = spec_diff_rank_score(raw_score, diff)
                 final_score = apply_spec_diff_penalty(raw_score, diff)
                 if final_score < min_score:
                     continue
-                pool.append((final_score, raw_score, idx_int, diff))
+                pool.append((rank_score, final_score, raw_score, idx_int, diff))
 
-            # Exact-spec matches naturally rank above penalized spec-mismatched matches.
-            pool.sort(key=lambda item: (-item[0], -item[1]))
+            # Use light tie-break so exact-spec matches win without letting unrelated
+            # no-number docs displace genuine Top-1 spec-diff matches.
+            pool.sort(key=lambda item: (-item[0], -item[1], -item[2]))
 
             matches: list[ScoredMatch] = []
-            for final_score, raw_score, idx_int, diff in pool[:top_k]:
+            for _rank_score, final_score, raw_score, idx_int, diff in pool[:top_k]:
                 req = candidates[idx_int]
                 terms = find_matched_terms(query, req.content)
                 matches.append(
