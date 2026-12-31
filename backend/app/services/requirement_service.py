@@ -20,8 +20,28 @@ from app.services.retrieval.vector import encode_vector
 from app.services.text_normalizer import normalize_for_indexing
 
 
+def _resolve_extra_field(
+    primary: str | None,
+    extra: dict[str, object] | None,
+    aliases: tuple[str, ...],
+) -> str | None:
+    if primary is not None and primary.strip() != "":
+        return primary
+    if not extra:
+        return primary
+    lower_map = {str(k).strip().lower(): v for k, v in extra.items()}
+    for alias in aliases:
+        val = lower_map.get(alias)
+        if val is not None:
+            text_val = str(val).strip()
+            if text_val:
+                return text_val
+    return primary
+
+
 def serialize_requirement(req: Requirement) -> RequirementOut:
     emb = req.embedding
+    extra = req.extra_metadata or {}
     return RequirementOut(
         id=req.id,
         source_project=req.source_project,
@@ -38,7 +58,45 @@ def serialize_requirement(req: Requirement) -> RequirementOut:
         cysec=req.cysec,
         system_feature=req.system_feature,
         target_doc=req.target_doc,
-        extra_metadata=req.extra_metadata or {},
+        status=_resolve_extra_field(
+            req.status, extra, ("status", "a_status", "sa_status", "a_status_sa")
+        ),
+        remark_internal=_resolve_extra_field(
+            req.remark_internal,
+            extra,
+            ("a_remark_internal", "remark_internal", "a_remarks_internal", "remarks_internal"),
+        ),
+        object_text_bhtc=_resolve_extra_field(
+            req.object_text_bhtc,
+            extra,
+            ("a_objecttext_bhtc", "objecttext_bhtc", "object_text_bhtc"),
+        ),
+        remarks_for_customer=_resolve_extra_field(
+            req.remarks_for_customer,
+            extra,
+            (
+                "a_remarks_for_customer",
+                "remarks_for_customer",
+                "a_remark_for_customer",
+                "remark_for_customer",
+            ),
+        ),
+        status_customer=_resolve_extra_field(
+            req.status_customer,
+            extra,
+            ("a_status_customer", "status_customer", "customer_status"),
+        ),
+        remarks_from_customer=_resolve_extra_field(
+            req.remarks_from_customer,
+            extra,
+            (
+                "a_remarks_from_customer",
+                "remarks_from_customer",
+                "a_remark_from_customer",
+                "remark_from_customer",
+            ),
+        ),
+        extra_metadata=extra,
         has_embedding=emb is not None,
         embedding_model=emb.model_name if emb is not None else None,
         qa_items=req.qa_items,
@@ -232,6 +290,12 @@ def create_requirement(
         cysec=payload.cysec,
         system_feature=payload.system_feature,
         target_doc=payload.target_doc,
+        status=payload.status,
+        remark_internal=payload.remark_internal,
+        object_text_bhtc=payload.object_text_bhtc,
+        remarks_for_customer=payload.remarks_for_customer,
+        status_customer=payload.status_customer,
+        remarks_from_customer=payload.remarks_from_customer,
         extra_metadata=payload.extra_metadata,
     )
     for qa in payload.qa_items:

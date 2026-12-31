@@ -189,15 +189,19 @@ def test_export_batch_compare_has_three_sheets_and_top3(test_client) -> None:
     assert wb.sheetnames == ["Comparison_Results", "All_TopK_Matches", "Summary"]
 
     comp_headers = [cell.value for cell in wb["Comparison_Results"][1]]
-    assert len(comp_headers) == 22
+    assert len(comp_headers) == 28
     assert comp_headers[2] == "Customer Object ID"
     assert comp_headers[3] == "Matched ID"
     assert comp_headers[4] == "Customer Requirement"
     assert comp_headers[5] == "Matched Content"
-    assert comp_headers[7] == "Match Level"
-    assert comp_headers[8] == "Spec Diff Detail"
-    assert comp_headers[9] == "Top1 Score (%)"
-    assert comp_headers[21] == "Reference Q&A"
+    assert comp_headers[7] == "Matched Terms"
+    assert comp_headers[8] == "Match Level"
+    assert comp_headers[9] == "Spec Diff Detail"
+    assert comp_headers[10] == "Top1 Score (%)"
+    assert comp_headers[20] == "A_Target_Doc"
+    assert comp_headers[21] == "Status"
+    assert comp_headers[26] == "A_Remarks_from_Customer"
+    assert comp_headers[27] == "Reference Q&A"
     # 6 incoming rows × 3 matches = 18 rows + 1 header = 19 rows
     assert wb["All_TopK_Matches"].max_row == 19
     summary_items = [row[0] for row in wb["Summary"].iter_rows(values_only=True)]

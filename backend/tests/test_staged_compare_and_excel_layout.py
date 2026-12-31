@@ -39,7 +39,7 @@ class _SpyEmbeddingProvider(EmbeddingProvider):
         return self.embed_documents(texts)
 
 
-EXPECTED_HEADERS_22 = [
+EXPECTED_HEADERS_28 = [
     "Excel Row",
     "Section Heading",
     "Customer Object ID",
@@ -47,6 +47,7 @@ EXPECTED_HEADERS_22 = [
     "Customer Requirement",
     "Matched Content",
     "Matched Project",
+    "Matched Terms",
     "Match Level",
     "Spec Diff Detail",
     "Top1 Score (%)",
@@ -60,7 +61,12 @@ EXPECTED_HEADERS_22 = [
     "A_CySec",
     "A_SystemFeature",
     "A_Target_Doc",
-    "Matched Terms",
+    "Status",
+    "A_Remark_Internal",
+    "A_ObjectText_BHTC",
+    "A_Remarks_for_Customer",
+    "A_Status_Customer",
+    "A_Remarks_from_Customer",
     "Reference Q&A",
 ]
 
@@ -150,17 +156,17 @@ def test_staged_compare_skips_embedding_preserves_order_and_exports_22_cols(tmp_
         wb = load_workbook(io.BytesIO(xlsx_bytes))
         comp_ws = wb["Comparison_Results"]
         headers = [c.value for c in comp_ws[1]]
-        assert headers == EXPECTED_HEADERS_22
+        assert headers == EXPECTED_HEADERS_28
         assert comp_ws.cell(row=2, column=3).value == "HIST-1"
         assert comp_ws.cell(row=2, column=4).value == "HIST-1"
-        assert comp_ws.cell(row=2, column=8).value == "High"
-        assert comp_ws.cell(row=3, column=8).value == "High"
-        assert comp_ws.cell(row=6, column=8).value == "High"
-        # Column H fill applied
-        assert comp_ws.cell(row=2, column=8).fill.start_color.rgb.endswith("DCFCE7")
+        assert comp_ws.cell(row=2, column=9).value == "High"
+        assert comp_ws.cell(row=3, column=9).value == "High"
+        assert comp_ws.cell(row=6, column=9).value == "High"
+        # Column I (Match Level) fill applied
+        assert comp_ws.cell(row=2, column=9).fill.start_color.rgb.endswith("DCFCE7")
         # Every non-empty Match Level cell is strictly High, Medium, or Low
         for r_idx in range(2, comp_ws.max_row + 1):
-            val = comp_ws.cell(row=r_idx, column=8).value
+            val = comp_ws.cell(row=r_idx, column=9).value
             if val is not None:
                 assert val in {"High", "Medium", "Low"}
 
@@ -225,9 +231,153 @@ def test_stage1_id_exact_reports_spec_diff_without_changing_high_level(tmp_path:
         xlsx_bytes = export_batch_compare_xlsx(res)
         wb = load_workbook(io.BytesIO(xlsx_bytes))
         comp_ws = wb["Comparison_Results"]
-        assert comp_ws.cell(row=2, column=8).value == "High"
-        assert "1000" in str(comp_ws.cell(row=2, column=9).value)
-        assert comp_ws.cell(row=2, column=9).fill.start_color.rgb.endswith("FFEDD5")
+        assert comp_ws.cell(row=2, column=9).value == "High"
+        assert "1000" in str(comp_ws.cell(row=2, column=10).value)
+        assert comp_ws.cell(row=2, column=10).fill.start_color.rgb.endswith("FFEDD5")
+
+    engine.dispose()
+
+
+def test_import_and_export_six_extended_sa_fields_and_legacy_db_migration(tmp_path: Path) -> None:
+    from sqlalchemy import inspect, text
+
+    from app.db.session import ensure_schema_columns
+    from app.services.excel_service import commit_sa_import, detect_column_mapping
+
+    headers = [
+        "ID",
+        "A_CustomerObjectID",
+        "Specification Analysis",
+        "A_Target_Doc",
+        "Status",
+        "A_Remark_Internal",
+        "A_ObjectText_BHTC",
+        "A_Remarks_for_Customer",
+        "A_Status_Customer",
+        "A_Remarks_from_Customer",
+    ]
+    detected = detect_column_mapping(headers)
+    assert detected["status"] == "Status"
+    assert detected["remark_internal"] == "A_Remark_Internal"
+    assert detected["object_text_bhtc"] == "A_ObjectText_BHTC"
+    assert detected["remarks_for_customer"] == "A_Remarks_for_Customer"
+    assert detected["status_customer"] == "A_Status_Customer"
+    assert detected["remarks_from_customer"] == "A_Remarks_from_Customer"
+
+    # Build a legacy SQLite schema WITHOUT the 6 new columns
+    db_file = tmp_path / "legacy.db"
+    engine = create_db_engine(f"sqlite:///{db_file}")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                CREATE TABLE requirements (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source_project VARCHAR(120) NOT NULL,
+                    source_row_id VARCHAR(64),
+                    customer_object_id VARCHAR(120),
+                    section_heading VARCHAR(255),
+                    content TEXT NOT NULL,
+                    normalized_content TEXT NOT NULL,
+                    content_zh TEXT,
+                    category_sa VARCHAR(80),
+                    category_support VARCHAR(120),
+                    object_type VARCHAR(120),
+                    asil VARCHAR(64),
+                    cysec VARCHAR(64),
+                    system_feature TEXT,
+                    target_doc VARCHAR(255),
+                    extra_metadata JSON NOT NULL,
+                    created_at DATETIME NOT NULL,
+                    updated_at DATETIME NOT NULL
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO requirements (
+                    source_project, customer_object_id, content, normalized_content,
+                    target_doc, extra_metadata, created_at, updated_at
+                ) VALUES (
+                    'LEGACY_PRJ', 'SYN-LEG-1', 'Legacy display shall support dimming.',
+                    'Legacy display shall support dimming.', 'HW Spec',
+                    '{"Status": "Closed", "A_Remark_Internal": "Legacy note",
+                      "A_ObjectText_BHTC": "Legacy BHTC text",
+                      "A_Remarks_for_Customer": "Legacy reply",
+                      "A_Status_Customer": "Accepted",
+                      "A_Remarks_from_Customer": "Customer OK"}',
+                    '2026-01-01 00:00:00', '2026-01-01 00:00:00'
+                )
+                """
+            )
+        )
+
+    # Run idempotent schema upgrade (twice to verify safety)
+    ensure_schema_columns(engine)
+    ensure_schema_columns(engine)
+    col_names = {c["name"] for c in inspect(engine).get_columns("requirements")}
+    for expected_col in (
+        "status",
+        "remark_internal",
+        "object_text_bhtc",
+        "remarks_for_customer",
+        "status_customer",
+        "remarks_from_customer",
+    ):
+        assert expected_col in col_names
+
+    # Create remaining tables (qa_items, embeddings, import_batches)
+    Base.metadata.create_all(bind=engine)
+    SessionMaker = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    provider = _SpyEmbeddingProvider()
+
+    with SessionMaker() as db:
+        sa_csv = (
+            "ID,A_CustomerObjectID,Specification Analysis,A_Target_Doc,Status,"
+            "A_Remark_Internal,A_ObjectText_BHTC,A_Remarks_for_Customer,"
+            "A_Status_Customer,A_Remarks_from_Customer\n"
+            "SA1,SYN-EXT-1,New display shall support night mode.,SW Spec,Open,"
+            "Check with EE,BHTC internal wording,Need confirmation,Pending,Will review\n"
+        ).encode("utf-8")
+        commit_sa_import(db, sa_csv, "sa_ext.csv", "EXT_PRJ", provider)
+
+        inc_csv = (
+            "A_CustomerObjectID,Specification Analysis,A_ObjectType\n"
+            "SYN-EXT-1,New display shall support night mode.,Functional\n"
+            "SYN-LEG-1,Legacy display shall support dimming.,Functional\n"
+        ).encode("utf-8")
+        res = run_batch_compare(
+            db=db,
+            content=inc_csv,
+            filename="inc.csv",
+            provider=provider,
+            default_semantic_weight=0.65,
+            default_lexical_weight=0.35,
+            top_k=1,
+            compare_mode="staged",
+        )
+        xlsx_bytes = export_batch_compare_xlsx(res)
+        wb = load_workbook(io.BytesIO(xlsx_bytes))
+        ws = wb["Comparison_Results"]
+        assert [c.value for c in ws[1]] == EXPECTED_HEADERS_28
+
+        # Row 2: newly imported row (cols 22..27 = V..AA)
+        assert ws.cell(row=2, column=22).value == "Open"
+        assert ws.cell(row=2, column=23).value == "Check with EE"
+        assert ws.cell(row=2, column=24).value == "BHTC internal wording"
+        assert ws.cell(row=2, column=25).value == "Need confirmation"
+        assert ws.cell(row=2, column=26).value == "Pending"
+        assert ws.cell(row=2, column=27).value == "Will review"
+
+        # Row 3: legacy row populated automatically via extra_metadata fallback
+        assert ws.cell(row=3, column=22).value == "Closed"
+        assert ws.cell(row=3, column=23).value == "Legacy note"
+        assert ws.cell(row=3, column=24).value == "Legacy BHTC text"
+        assert ws.cell(row=3, column=25).value == "Legacy reply"
+        assert ws.cell(row=3, column=26).value == "Accepted"
+        assert ws.cell(row=3, column=27).value == "Customer OK"
 
     engine.dispose()
 

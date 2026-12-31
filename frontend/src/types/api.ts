@@ -27,6 +27,12 @@ export interface RequirementItem {
   cysec: string | null
   system_feature: string | null
   target_doc: string | null
+  status?: string | null
+  remark_internal?: string | null
+  object_text_bhtc?: string | null
+  remarks_for_customer?: string | null
+  status_customer?: string | null
+  remarks_from_customer?: string | null
   extra_metadata: Record<string, string>
   has_embedding: boolean
   embedding_model: string | null

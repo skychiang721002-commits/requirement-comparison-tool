@@ -66,6 +66,33 @@ COLUMN_ALIASES: dict[str, list[str]] = {
     "cysec": ["a_cysec", "cysec", "cybersecurity"],
     "system_feature": ["a_systemfeature", "system_feature", "feature"],
     "target_doc": ["a_target_doc", "target_doc", "target document"],
+    "status": ["status", "a_status", "sa_status", "a_status_sa"],
+    "remark_internal": [
+        "a_remark_internal",
+        "remark_internal",
+        "a_remarks_internal",
+        "remarks_internal",
+        "internal remark",
+        "internal remarks",
+    ],
+    "object_text_bhtc": [
+        "a_objecttext_bhtc",
+        "objecttext_bhtc",
+        "object_text_bhtc",
+    ],
+    "remarks_for_customer": [
+        "a_remarks_for_customer",
+        "remarks_for_customer",
+        "a_remark_for_customer",
+        "remark_for_customer",
+    ],
+    "status_customer": ["a_status_customer", "status_customer", "customer_status"],
+    "remarks_from_customer": [
+        "a_remarks_from_customer",
+        "remarks_from_customer",
+        "a_remark_from_customer",
+        "remark_from_customer",
+    ],
     "qa_question": ["qa_question", "question", "q&a question", "qa question"],
     "qa_answer": ["qa_answer", "answer", "q&a answer", "qa answer"],
     "qa_notes": ["qa_notes", "qa note", "notes"],
@@ -83,6 +110,12 @@ DEFAULT_SA_TEMPLATE_HEADERS = [
     "A_CySec",
     "A_SystemFeature",
     "A_Target_Doc",
+    "Status",
+    "A_Remark_Internal",
+    "A_ObjectText_BHTC",
+    "A_Remarks_for_Customer",
+    "A_Status_Customer",
+    "A_Remarks_from_Customer",
     "QA_Question",
     "QA_Answer",
 ]
@@ -258,6 +291,12 @@ def stage_sa_import_rows(
             cysec=_get_mapped(row, mapping, "cysec"),
             system_feature=_get_mapped(row, mapping, "system_feature"),
             target_doc=_get_mapped(row, mapping, "target_doc"),
+            status=_get_mapped(row, mapping, "status"),
+            remark_internal=_get_mapped(row, mapping, "remark_internal"),
+            object_text_bhtc=_get_mapped(row, mapping, "object_text_bhtc"),
+            remarks_for_customer=_get_mapped(row, mapping, "remarks_for_customer"),
+            status_customer=_get_mapped(row, mapping, "status_customer"),
+            remarks_from_customer=_get_mapped(row, mapping, "remarks_from_customer"),
             extra_metadata=extras,
         )
         qa_q = _get_mapped(row, mapping, "qa_question")
@@ -370,6 +409,12 @@ def generate_sa_template_xlsx() -> bytes:
             "",
             "",
             "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
         ],
         [
             "SA0002",
@@ -383,6 +428,12 @@ def generate_sa_template_xlsx() -> bytes:
             "No",
             "Power Management",
             "HW Spec",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
             "Is luminance derating allowed above +75°C?",
             "Yes, up to 20% backlight derating is permitted above +75°C.",
         ],
@@ -391,7 +442,7 @@ def generate_sa_template_xlsx() -> bytes:
         ws.append(row)
 
     ws.freeze_panes = "A2"
-    widths = [10, 20, 48, 36, 14, 16, 28, 18, 10, 20, 16, 36, 40]
+    widths = [10, 20, 48, 36, 14, 16, 28, 18, 10, 20, 16, 14, 24, 28, 24, 16, 24, 36, 40]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[get_column_letter(i)].width = w
 
@@ -924,6 +975,7 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
         "Customer Requirement",
         "Matched Content",
         "Matched Project",
+        "Matched Terms",
         "Match Level",
         "Spec Diff Detail",
         "Top1 Score (%)",
@@ -937,7 +989,12 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
         "A_CySec",
         "A_SystemFeature",
         "A_Target_Doc",
-        "Matched Terms",
+        "Status",
+        "A_Remark_Internal",
+        "A_ObjectText_BHTC",
+        "A_Remarks_for_Customer",
+        "A_Status_Customer",
+        "A_Remarks_from_Customer",
         "Reference Q&A",
     ]
 
@@ -991,6 +1048,7 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
                 row.query,
                 req.content if req else "",
                 req.source_project if req else "",
+                ", ".join(top.matched_terms) if top else "",
                 level_label,
                 (top.spec_diff_summary or "") if has_diff else "",
                 round(top.score * 100, 1) if top else "",
@@ -1004,21 +1062,26 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
                 req.cysec or "" if req else "",
                 req.system_feature or "" if req else "",
                 req.target_doc or "" if req else "",
-                ", ".join(top.matched_terms) if top else "",
+                req.status or "" if req else "",
+                req.remark_internal or "" if req else "",
+                req.object_text_bhtc or "" if req else "",
+                req.remarks_for_customer or "" if req else "",
+                req.status_customer or "" if req else "",
+                req.remarks_from_customer or "" if req else "",
                 _format_qa_text(req.qa_items) if req else "",
             ]
         )
 
-        # Match Level is column H (index 8)
-        level_cell = ws.cell(row=row_idx, column=8)
+        # Match Level is column I (index 9)
+        level_cell = ws.cell(row=row_idx, column=9)
         level_cell.fill = PatternFill(
             start_color=level_color, end_color=level_color, fill_type="solid"
         )
         level_cell.font = Font(bold=True, color=level_text_color)
 
-        # Highlight Spec Diff Detail (column I, index 9) when numeric specs differ
+        # Highlight Spec Diff Detail (column J, index 10) when numeric specs/signals differ
         if has_diff:
-            diff_cell = ws.cell(row=row_idx, column=9)
+            diff_cell = ws.cell(row=row_idx, column=10)
             diff_cell.fill = spec_diff_fill
             diff_cell.font = spec_diff_font
 
@@ -1027,8 +1090,8 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
 
     ws.freeze_panes = "A2"
     col_widths = [
-        12, 24, 22, 22, 46, 46, 22, 15, 28, 14, 15, 14, 36, 16, 18, 24, 16, 12,
-        22, 18, 22, 42,
+        12, 24, 22, 22, 46, 46, 22, 22, 15, 28, 14, 15, 14, 36, 16, 18, 24, 16, 12,
+        22, 18, 14, 26, 30, 26, 16, 26, 42,
     ]
     for i, w in enumerate(col_widths, start=1):
         ws.column_dimensions[get_column_letter(i)].width = w

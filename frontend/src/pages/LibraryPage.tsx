@@ -538,7 +538,58 @@ export function LibraryPage({ filters, onDataChanged }: LibraryPageProps) {
                     {selected.target_doc && (
                       <span className="badge">Doc: {selected.target_doc}</span>
                     )}
+                    {selected.status && (
+                      <span className="badge badge-primary">Status: {selected.status}</span>
+                    )}
+                    {selected.status_customer && (
+                      <span className="badge">
+                        客戶狀態: {selected.status_customer}
+                      </span>
+                    )}
                   </div>
+
+                  {(selected.remark_internal ||
+                    selected.object_text_bhtc ||
+                    selected.remarks_for_customer ||
+                    selected.remarks_from_customer) && (
+                    <div
+                      className="stack"
+                      style={{
+                        gap: 6,
+                        marginTop: 8,
+                        padding: '10px 12px',
+                        background: 'var(--bg-subtle, #f8fafc)',
+                        border: '1px solid var(--border-color, #e2e8f0)',
+                        borderRadius: 8,
+                        fontSize: 12.5,
+                      }}
+                    >
+                      {selected.remark_internal && (
+                        <div>
+                          <strong>內部備註：</strong>
+                          {selected.remark_internal}
+                        </div>
+                      )}
+                      {selected.object_text_bhtc && (
+                        <div>
+                          <strong>BHTC 需求內文：</strong>
+                          {selected.object_text_bhtc}
+                        </div>
+                      )}
+                      {selected.remarks_for_customer && (
+                        <div>
+                          <strong>給客戶備註：</strong>
+                          {selected.remarks_for_customer}
+                        </div>
+                      )}
+                      {selected.remarks_from_customer && (
+                        <div>
+                          <strong>客戶回覆備註：</strong>
+                          {selected.remarks_from_customer}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </>
               )}
 
