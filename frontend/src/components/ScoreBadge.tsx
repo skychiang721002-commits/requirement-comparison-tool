@@ -10,23 +10,23 @@ export function ScoreBadge({
   score,
   semanticScore,
   lexicalScore,
-  hasSpecDiff = false,
-  rawScore = null,
+  hasSpecDiff: _hasSpecDiff = false,
+  rawScore: _rawScore = null,
 }: ScoreBadgeProps) {
+  void _hasSpecDiff
+  void _rawScore
   const pct = Math.round(score * 1000) / 10
   const semPct = Math.round(semanticScore * 1000) / 10
   const lexPct = Math.round(lexicalScore * 1000) / 10
 
-  const tone = hasSpecDiff
-    ? 'score-diff'
-    : score >= 0.8
+  const tone =
+    score >= 0.8
       ? 'score-high'
       : score >= 0.75
         ? 'score-mid'
         : 'score-low'
-  const barColor = hasSpecDiff
-    ? '#c2410c'
-    : score >= 0.8
+  const barColor =
+    score >= 0.8
       ? '#047857'
       : score >= 0.75
         ? '#1d4ed8'
@@ -46,11 +46,6 @@ export function ScoreBadge({
       <div className="score-sub">
         語意 {semPct.toFixed(0)}% · BM25 {lexPct.toFixed(0)}%
       </div>
-      {hasSpecDiff && rawScore != null && rawScore > score && (
-        <div className="score-sub" style={{ color: '#c2410c', fontWeight: 600 }}>
-          原文 {(rawScore * 100).toFixed(0)}% · 數值降級
-        </div>
-      )}
     </div>
   )
 }

@@ -74,7 +74,7 @@ export function MatchCard({ match, defaultExpandedQA = true }: MatchCardProps) {
       {has_spec_diff && (
         <div className="spec-diff-banner" role="alert">
           <div className="spec-diff-title">
-            ⚠ 偵測到關鍵數值差異（已自動降級分數，請確認規格變更）
+            ⚠ 偵測到關鍵數值差異（不扣分，請確認規格變更）
           </div>
           {spec_diff_summary && <div className="spec-diff-summary">{spec_diff_summary}</div>}
           {(query_only_specs.length > 0 || doc_only_specs.length > 0) && (

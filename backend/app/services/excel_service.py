@@ -591,22 +591,26 @@ def run_batch_compare(
             continue
         q_norm = normalize_for_indexing(q_text).lower()
         ordered_hits = _rank_exact_hits(id_hits, q_norm)[:top_k]
-        matches = [
-            MatchItem(
-                rank=rank_idx,
-                score=1.0,
-                raw_score=1.0,
-                spec_penalty=0.0,
-                has_spec_diff=False,
-                spec_diff_summary=None,
-                match_stage="id_exact",
-                semantic_score=0.0,
-                lexical_score=0.0,
-                matched_terms=find_matched_terms(q_text, req.content),
-                requirement=serialize_requirement(req),
+        matches = []
+        for rank_idx, req in enumerate(ordered_hits, start=1):
+            diff = analyze_spec_diff(q_text, req.content)
+            matches.append(
+                MatchItem(
+                    rank=rank_idx,
+                    score=1.0,
+                    raw_score=1.0,
+                    spec_penalty=0.0,
+                    has_spec_diff=diff.has_diff,
+                    spec_diff_summary=diff.summary,
+                    query_only_specs=diff.query_only,
+                    doc_only_specs=diff.doc_only,
+                    match_stage="id_exact",
+                    semantic_score=0.0,
+                    lexical_score=0.0,
+                    matched_terms=find_matched_terms(q_text, req.content),
+                    requirement=serialize_requirement(req),
+                )
             )
-            for rank_idx, req in enumerate(ordered_hits, start=1)
-        ]
         results_by_idx[i] = BatchCompareRow(
             row_number=row_num,
             customer_object_id=obj_id,
@@ -891,15 +895,10 @@ def _match_level(
     has_spec_diff: bool = False,
     match_stage: str | None = None,
 ) -> tuple[str, str, str]:
+    del has_spec_diff
     if score is None:
         return "None", "F1F5F9", "475569"
-    if match_stage == "id_exact":
-        return "ID Exact", "DCFCE7", "047857"
-    if match_stage == "bm25_exact":
-        return "BM25 Exact", "DCFCE7", "047857"
-    if has_spec_diff:
-        return "Spec Diff", "FFEDD5", "C2410C"
-    if score >= 0.80:
+    if match_stage in {"id_exact", "bm25_exact"} or score >= 0.80:
         return "High", "DCFCE7", "047857"
     if score >= 0.75:
         return "Medium", "FEF3C7", "B45309"
@@ -944,6 +943,8 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
 
     header_fill = PatternFill(start_color="0F172A", end_color="0F172A", fill_type="solid")
     header_font = Font(color="FFFFFF", bold=True)
+    spec_diff_fill = PatternFill(start_color="FFEDD5", end_color="FFEDD5", fill_type="solid")
+    spec_diff_font = Font(color="C2410C")
     wrap_top = Alignment(vertical="top", wrap_text=True)
 
     ws.append(headers)
@@ -962,22 +963,24 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
     for row_idx, row in enumerate(result.rows, start=2):
         top = row.matches[0] if len(row.matches) > 0 else None
         req = top.requirement if top else None
+        has_diff = bool(top and top.has_spec_diff)
 
         level_label, level_color, level_text_color = _match_level(
             top.score if top else None,
-            has_spec_diff=bool(top and top.has_spec_diff),
+            has_spec_diff=has_diff,
             match_stage=top.match_stage if top else None,
         )
-        if level_label in {"High", "ID Exact", "BM25 Exact"}:
+        if level_label == "High":
             high_count += 1
-        elif level_label == "Spec Diff":
-            spec_diff_count += 1
         elif level_label == "Medium":
             medium_count += 1
         elif level_label == "Low":
             low_count += 1
         else:
             none_count += 1
+
+        if has_diff:
+            spec_diff_count += 1
 
         ws.append(
             [
@@ -989,7 +992,7 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
                 req.content if req else "",
                 req.source_project if req else "",
                 level_label,
-                (top.spec_diff_summary or "") if top and top.has_spec_diff else "",
+                (top.spec_diff_summary or "") if has_diff else "",
                 round(top.score * 100, 1) if top else "",
                 round(top.semantic_score * 100, 1) if top else "",
                 round(top.lexical_score * 100, 1) if top else "",
@@ -1012,6 +1015,12 @@ def export_batch_compare_xlsx(result: BatchCompareResponse) -> bytes:
             start_color=level_color, end_color=level_color, fill_type="solid"
         )
         level_cell.font = Font(bold=True, color=level_text_color)
+
+        # Highlight Spec Diff Detail (column I, index 9) when numeric specs differ
+        if has_diff:
+            diff_cell = ws.cell(row=row_idx, column=9)
+            diff_cell.fill = spec_diff_fill
+            diff_cell.font = spec_diff_font
 
         for c_idx in range(1, len(headers) + 1):
             ws.cell(row=row_idx, column=c_idx).alignment = wrap_top
