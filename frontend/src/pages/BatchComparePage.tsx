@@ -354,7 +354,7 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                 </select>
               </div>
               <div className="field">
-                <label htmlFor="batch-id-col">需求 ID 欄位（選填）</label>
+                <label htmlFor="batch-id-col">客戶 ID 欄位（選填）</label>
                 <select
                   id="batch-id-col"
                   className="select"
@@ -414,7 +414,7 @@ export function BatchComparePage({ filters, defaultSemanticWeight }: BatchCompar
                 </select>
               </div>
               <div className="field">
-                <label htmlFor="batch-cat-filter">限定分類（SA）</label>
+                <label htmlFor="batch-cat-filter">限定分類（Domain Owner）</label>
                 <select
                   id="batch-cat-filter"
                   className="select"
