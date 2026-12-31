@@ -10,7 +10,7 @@ from app.api.v1.router import api_router
 from app.core.config import get_settings
 from app.db import models  # noqa: F401
 from app.db.base import Base
-from app.db.session import engine
+from app.db.session import engine, ensure_schema_columns
 
 
 def _resolve_frontend_dist(configured: str | None) -> Path | None:
@@ -34,6 +34,7 @@ def _resolve_frontend_dist(configured: str | None) -> Path | None:
 async def lifespan(_app: FastAPI):
     # Ensure schema exists for zero-config local runs; Alembic manages versioned migrations.
     Base.metadata.create_all(bind=engine)
+    ensure_schema_columns(engine)
     yield
 
 

@@ -31,6 +31,12 @@ const MAPPING_FIELDS: Array<{ key: string; label: string; required?: boolean }> 
   { key: 'cysec', label: 'CySec（A_CySec）' },
   { key: 'system_feature', label: '系統功能（A_SystemFeature）' },
   { key: 'target_doc', label: '目標文件（A_Target_Doc）' },
+  { key: 'status', label: '狀態（Status）' },
+  { key: 'remark_internal', label: '內部備註（A_Remark_Internal）' },
+  { key: 'object_text_bhtc', label: 'BHTC 需求內文（A_ObjectText_BHTC）' },
+  { key: 'remarks_for_customer', label: '給客戶備註（A_Remarks_for_Customer）' },
+  { key: 'status_customer', label: '客戶狀態（A_Status_Customer）' },
+  { key: 'remarks_from_customer', label: '客戶回覆備註（A_Remarks_from_Customer）' },
   { key: 'qa_question', label: 'Q&A 問題（QA_Question）' },
   { key: 'qa_answer', label: 'Q&A 回覆（QA_Answer）' },
 ]

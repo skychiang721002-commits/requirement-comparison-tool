@@ -2,11 +2,20 @@ from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Engine, create_engine, event, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import get_settings
+
+_EXTENDED_REQUIREMENT_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("status", "VARCHAR(120)"),
+    ("remark_internal", "TEXT"),
+    ("object_text_bhtc", "TEXT"),
+    ("remarks_for_customer", "TEXT"),
+    ("status_customer", "VARCHAR(120)"),
+    ("remarks_from_customer", "TEXT"),
+)
 
 
 def _ensure_sqlite_dir(database_url: str) -> None:
@@ -16,6 +25,22 @@ def _ensure_sqlite_dir(database_url: str) -> None:
         if not db_path.is_absolute():
             db_path = Path.cwd() / db_path
         db_path.parent.mkdir(parents=True, exist_ok=True)
+
+
+def ensure_schema_columns(target_engine: Engine) -> None:
+    """Safely add newly introduced columns to existing databases without data loss."""
+    inspector = inspect(target_engine)
+    if "requirements" not in inspector.get_table_names():
+        return
+    existing = {col["name"] for col in inspector.get_columns("requirements")}
+    missing = [
+        (name, ddl) for name, ddl in _EXTENDED_REQUIREMENT_COLUMNS if name not in existing
+    ]
+    if not missing:
+        return
+    with target_engine.begin() as conn:
+        for name, ddl in missing:
+            conn.execute(text(f"ALTER TABLE requirements ADD COLUMN {name} {ddl}"))
 
 
 def create_db_engine(database_url: str) -> Engine:

@@ -49,6 +49,12 @@ class RequirementBase(BaseModel):
     cysec: str | None = Field(default=None, max_length=64)
     system_feature: str | None = None
     target_doc: str | None = Field(default=None, max_length=255)
+    status: str | None = Field(default=None, max_length=120)
+    remark_internal: str | None = None
+    object_text_bhtc: str | None = None
+    remarks_for_customer: str | None = None
+    status_customer: str | None = Field(default=None, max_length=120)
+    remarks_from_customer: str | None = None
     extra_metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -70,6 +76,12 @@ class RequirementUpdate(BaseModel):
     cysec: str | None = Field(default=None, max_length=64)
     system_feature: str | None = None
     target_doc: str | None = Field(default=None, max_length=255)
+    status: str | None = Field(default=None, max_length=120)
+    remark_internal: str | None = None
+    object_text_bhtc: str | None = None
+    remarks_for_customer: str | None = None
+    status_customer: str | None = Field(default=None, max_length=120)
+    remarks_from_customer: str | None = None
     extra_metadata: dict[str, Any] | None = None
 
 

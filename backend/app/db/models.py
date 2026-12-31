@@ -31,6 +31,12 @@ class Requirement(Base):
     cysec: Mapped[str | None] = mapped_column(String(64), nullable=True)
     system_feature: Mapped[str | None] = mapped_column(Text, nullable=True)
     target_doc: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    remark_internal: Mapped[str | None] = mapped_column(Text, nullable=True)
+    object_text_bhtc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    remarks_for_customer: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status_customer: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    remarks_from_customer: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     extra_metadata: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
 
