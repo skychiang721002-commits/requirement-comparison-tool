@@ -40,7 +40,7 @@ export function MatchCard({ match, defaultExpandedQA = true }: MatchCardProps) {
             {match_stage === 'semantic' && (
               <span className="badge badge-primary">階段3：100% 語意比對</span>
             )}
-            {has_spec_diff && <span className="badge badge-spec-diff">⚠ 數值規格不同</span>}
+            {has_spec_diff && <span className="badge badge-spec-diff">⚠ 數值/訊號不同</span>}
             <span className="badge badge-primary">{req.source_project}</span>
             {(req.customer_object_id || req.source_row_id) && (
               <span className="badge mono">
@@ -74,7 +74,7 @@ export function MatchCard({ match, defaultExpandedQA = true }: MatchCardProps) {
       {has_spec_diff && (
         <div className="spec-diff-banner" role="alert">
           <div className="spec-diff-title">
-            ⚠ 偵測到關鍵數值差異（不扣分，請確認規格變更）
+            ⚠ 偵測到關鍵數值或訊號差異（不扣分，請確認規格變更）
           </div>
           {spec_diff_summary && <div className="spec-diff-summary">{spec_diff_summary}</div>}
           {(query_only_specs.length > 0 || doc_only_specs.length > 0) && (
