@@ -329,7 +329,7 @@ def analyze_spec_diff(query: str, document: str) -> SpecDiffResult:
     total_union = len(set(q_map) | set(d_map))
     mismatch_count = len(q_only_keys) + len(d_only_keys)
     mismatch_ratio = min(1.0, mismatch_count / max(1, total_union))
-    penalty = round(min(0.28, 0.12 + 0.16 * mismatch_ratio), 4)
+    penalty = round(min(0.15, 0.08 + 0.07 * mismatch_ratio), 4)
 
     return SpecDiffResult(
         has_diff=True,
@@ -338,6 +338,15 @@ def analyze_spec_diff(query: str, document: str) -> SpecDiffResult:
         query_only=query_only,
         doc_only=doc_only,
     )
+
+
+def spec_diff_rank_score(raw_score: float, diff: SpecDiffResult) -> float:
+    """Apply a modest tie-break penalty for sorting so exact-spec matches win
+    over mismatched-spec versions of the same requirement without letting
+    low-relevance no-number noise docs displace a genuine Top-1 match."""
+    if not diff.has_diff:
+        return round(raw_score, 4)
+    return round(max(0.0, raw_score - 0.06), 4)
 
 
 def apply_spec_diff_penalty(raw_score: float, diff: SpecDiffResult) -> float:

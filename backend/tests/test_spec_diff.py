@@ -68,19 +68,19 @@ def test_analyze_spec_diff_detects_value_change_and_caps_penalty() -> None:
     d = "The central display shall operate from -40°C to +85°C."
     diff = analyze_spec_diff(q, d)
     assert diff.has_diff is True
-    assert diff.penalty >= 0.12
+    assert diff.penalty >= 0.08
     assert diff.summary is not None
     assert "105°C" in diff.summary
     assert "85°C" in diff.summary
-    assert apply_spec_diff_penalty(0.95, diff) == round(0.95 - diff.penalty, 4)
+    assert apply_spec_diff_penalty(0.95, diff) == 0.79
 
     # High raw score with minimum penalty is capped at 0.79 (below High >=0.80)
     from app.services.retrieval.spec_diff import SpecDiffResult
 
     light_diff = SpecDiffResult(
-        has_diff=True, penalty=0.12, summary="diff", query_only=["1"], doc_only=["2"]
+        has_diff=True, penalty=0.08, summary="diff", query_only=["1"], doc_only=["2"]
     )
-    assert apply_spec_diff_penalty(0.98, light_diff) == 0.79
+    assert apply_spec_diff_penalty(0.95, light_diff) == 0.79
 
 
 def test_match_level_thresholds_80_75() -> None:
@@ -223,3 +223,95 @@ def test_api_and_excel_export_flag_spec_diff(test_client: TestClient) -> None:
 
     summary_map = {r[0]: r[1] for r in wb["Summary"].iter_rows(values_only=True)}
     assert summary_map["Spec Diff Matches (Review)"] == 1
+
+
+def test_spec_diff_keeps_real_match_top1_over_unrelated_no_number_noise() -> None:
+    import numpy as np
+
+    from app.services.embedding.base import EmbeddingProvider
+
+    class _ControlledProvider(EmbeddingProvider):
+        provider_name = "controlled"
+        model_name = "controlled-3d"
+
+        def __init__(self, vectors: dict[str, list[float]]) -> None:
+            self._vectors = vectors
+
+        @property
+        def dimension(self) -> int:
+            return 3
+
+        def embed_documents(self, texts: list[str]) -> np.ndarray:
+            arr = np.array([self._vectors[t] for t in texts], dtype=np.float32)
+            norms = np.linalg.norm(arr, axis=1, keepdims=True)
+            return arr / norms
+
+        def embed_queries(self, texts: list[str]) -> np.ndarray:
+            return self.embed_documents(texts)
+
+    query = "The resolution of the display is 2560x1440 px."
+    res_text = "The resolution of the display is 1500x256 pixels."
+    noise_text = "Generic display signal diagnostic interface description."
+    exact_text = "The resolution of the display is 2560x1440 pixels."
+
+    # Query vector = [1, 0, 0]
+    # res_text cosine = 0.80, noise_text cosine = 0.56, exact_text cosine = 0.82
+    vectors = {
+        query: [1.0, 0.0, 0.0],
+        res_text: [0.80, 0.60, 0.0],
+        noise_text: [0.56, 0.0, 0.8285],
+        exact_text: [0.82, 0.5724, 0.0],
+    }
+    provider = _ControlledProvider(vectors)
+
+    def _req(req_id: int, text: str) -> Requirement:
+        vec = provider.embed_documents([text])[0]
+        req = Requirement(
+            id=req_id,
+            source_project="SYN_PRJ",
+            content=text,
+            normalized_content=text,
+            category_sa="HW",
+        )
+        req.embedding = RequirementEmbedding(
+            requirement_id=req_id,
+            model_name=provider.model_name,
+            dimension=3,
+            vector_bytes=encode_vector(vec),
+        )
+        return req
+
+    doc_res = _req(1, res_text)
+    doc_noise = _req(2, noise_text)
+    doc_exact = _req(3, exact_text)
+
+    retriever = HybridRetriever(provider)
+
+    # Without exact match: doc_res MUST stay #1 over unrelated 0.56 no-number doc_noise
+    res_no_exact, _, _ = retriever.compare_batch(
+        [query],
+        [doc_res, doc_noise],
+        top_k=2,
+        semantic_weight=1.0,
+        lexical_weight=0.0,
+    )
+    assert res_no_exact[0][0].requirement.id == 1
+    assert res_no_exact[0][0].has_spec_diff is True
+    assert res_no_exact[0][0].score <= 0.79
+    assert "2560x1440" in (res_no_exact[0][0].spec_diff_summary or "")
+    assert "1500x256" in (res_no_exact[0][0].spec_diff_summary or "")
+
+    # With exact match present: doc_exact wins #1 (>=0.80) and doc_res stays #2 (<=0.79)
+    res_with_exact, _, _ = retriever.compare_batch(
+        [query],
+        [doc_res, doc_noise, doc_exact],
+        top_k=3,
+        semantic_weight=1.0,
+        lexical_weight=0.0,
+    )
+    assert res_with_exact[0][0].requirement.id == 3
+    assert res_with_exact[0][0].has_spec_diff is False
+    assert res_with_exact[0][0].score >= 0.80
+    assert res_with_exact[0][1].requirement.id == 1
+    assert res_with_exact[0][1].has_spec_diff is True
+    assert res_with_exact[0][1].score <= 0.79
